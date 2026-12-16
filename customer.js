@@ -25,9 +25,11 @@ if (!oid) init();
 
 async function init() {
   if (!rid) { app.textContent = "Open your restaurant link, e.g. ?r=dawath"; return; }
-  const s = await getDoc(doc(db, "restaurants", rid));
-  if (!s.exists()) { app.textContent = "Restaurant not found."; return; }
-  R = s.data(); draw();
+  try {
+    const s = await getDoc(doc(db, "restaurants", rid));
+    if (!s.exists()) { app.textContent = "Restaurant not found."; return; }
+    R = s.data(); draw();
+  } catch (e) { app.textContent = "Could not load restaurant: " + (e.code || e.message); }
 }
 function watchMine() {
   if (unMine) { unMine(); unMine = null; }
@@ -111,4 +113,46 @@ function draw() {
     : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}
     <select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
   ${(R.menu || []).map((m, i) => `<div class="card row"><div><b>${esc(m.n)}</b><div class="mu">${esc(m.d || "")}</div><b>₹${m.p}</b></div>
-    <div class="row">${cart[i] ? `<button data-d="-1" data-i="${i}">−</button><b>${cart[i]}</b>` : ""}<button data-d="1" data-i="${i}">${cart[i] ? "+" : "Add"}</button></div></div>`).
+    <div class="row">${cart[i] ? `<button data-d="-1" data-i="${i}">−</button><b>${cart[i]}</b>` : ""}<button data-d="1" data-i="${i}">${cart[i] ? "+" : "Add"}</button></div></div>`).join("")}
+  ${my.length ? `<h3>My orders</h3>${my.map(o => `<a class="card row" style="text-decoration:none;color:inherit" href="?o=${o.id}"><span><b>#${o.id.slice(0, 6).toUpperCase()}</b> · ₹${o.total}<div class="mu">${STEPS[kind(o)][o.status]}${o.boy ? " · 🛵 " + esc(o.boy.n) : ""}</div></span><span class="mu">Track ›</span></a>`).join("")}` : ""}
+  <div class="err" id="err"></div>
+  <div class="bar"><button class="big" id="place" ${c.q ? "" : "disabled"}>${c.q ? `Place order · ₹${c.total}` : "Add items to order"}</button></div>`;
+  app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { keep(); mode = b.dataset.m; draw(); });
+  app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => {
+    keep(); const i = +b.dataset.i; cart[i] = Math.max(0, (cart[i] || 0) + +b.dataset.d); SV("cart-" + rid, cart); draw();
+  });
+  on("place", place); wireLogin();
+}
+async function place() {
+  keep();
+  const c = calc(), L = loy(), err = $("err");
+  if (!user) { err.textContent = "Please login with your mobile number first."; return; }
+  if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
+  const items = R.menu.map((m, i) => ({ n: m.n, p: m.p, q: cart[i] || 0 })).filter(x => x.q);
+  const useReward = !!(redeem && L && L.avail);
+  const btn = $("place"); btn.disabled = true; btn.textContent = "Sending…";
+  try {
+    const d = await addDoc(collection(db, "orders"), {
+      uid: user.uid, rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
+      name: F.name || "", phone: F.phone || user.phoneNumber, addr: F.addr || "", table: F.table || "", pay: F.pay,
+      redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.done : 0, status: 0, createdAt: serverTimestamp() });
+    cart = {}; SV("cart-" + rid, {}); redeem = false;
+    location.href = "?o=" + d.id;
+  } catch (e) { err.textContent = "Could not send order. Try again."; btn.disabled = false; btn.textContent = "Place order"; }
+}
+function track() {
+  if (unTrack) { unTrack(); unTrack = null; }
+  if (!user) { app.innerHTML = `<h1>Order tracking</h1>` + loginHTML(); wireLogin(); return; }
+  unTrack = onSnapshot(doc(db, "orders", oid), s => {
+    if (!s.exists()) { app.textContent = "Order not found."; return; }
+    const o = s.data(), steps = STEPS[kind(o)], ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
+    app.innerHTML = `<h1>${esc(o.rname)}</h1><div class="mu">Order #${esc(oid.slice(0, 6).toUpperCase())} · ₹${o.total}</div>
+    ${o.redeem ? `<div class="card">🎁 Free reward applied: <b>${esc(o.reward)}</b></div>` : ""}
+    <div class="card">${steps.map((t, i) => `<div class="step ${i <= o.status ? "done" : ""}"><span class="dot">${i <= o.status ? "✓" : ""}</span><span style="font-weight:${i === o.status ? 700 : 400}">${t}</span></div>`).join("")}</div>
+    ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
+    <div class="card mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
+    ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a>` : ""}
+    <p><a href="?r=${esc(o.rid)}">‹ Back to menu</a></p>
+    <p class="mu">This page updates live.</p>`;
+  }, () => { app.textContent = "Cannot open this order. Login with the same mobile number you used to order."; });
+}
