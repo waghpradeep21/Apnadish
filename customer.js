@@ -1,5 +1,5 @@
 import { db, auth, esc, STEPS } from "./firebase.js";
-import { onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { onAuthStateChanged, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { doc, getDoc, addDoc, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = document.getElementById("app");
@@ -11,15 +11,18 @@ const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
 const kind = o => (o.mode === "delivery" ? "delivery" : "dinein");
 let R = null, user = null, mine = [], cart = LS("cart-" + rid) || {}, mode = "delivery", redeem = false;
 let F = Object.assign({ pay: "UPI" }, LS("form") || {});
-let loginStep = 0, loginMsg = "", rv = null, cr = null, unMine = null, unTrack = null;
-let authReady = false;
+let unMine = null, unTrack = null, placing = false;
+let authDone; const authReady = new Promise(r => { authDone = r; });
+const NOPE = "Cannot open this order. Open this link on the same phone and browser you used to order.";
 
+// No login screen and no OTP. The menu is public. A customer gets a silent anonymous Firebase
+// session only when placing an order (see place()). Orders, tracking and loyalty belong to that
+// session, so "My orders" and loyalty come back on the same phone/browser.
 onAuthStateChanged(auth, u => {
-  authReady = true;
-  user = u && u.phoneNumber ? u : null;
-  if (user) { loginStep = 0; loginMsg = ""; if (!F.phone) F.phone = user.phoneNumber.slice(-10); }
+  authDone();
+  user = u;
   watchMine();
-  oid ? track() : draw();
+  if (oid) track(); else { keep(); draw(); }
 });
 if (!oid) init();
 
@@ -57,15 +60,8 @@ function calc() {
 }
 function keep() {
   ["name", "phone", "addr", "table", "pay"].forEach(k => { const e = $(k); if (e) F[k] = e.value; });
-  const lp = $("lp"); if (lp) F.lp = lp.value;
   const rd = $("rd"); if (rd) redeem = rd.checked;
   SV("form", { name: F.name, phone: F.phone, addr: F.addr, pay: F.pay });
-}
-function loginHTML() {
-  const l = R && R.loyalty && R.loyalty.every ? `<div class="mu">Every ${R.loyalty.every} completed visits: ${esc(R.loyalty.reward || "free item")}</div>` : "";
-  return `<div class="card"><b>Login with mobile number</b>${l}` + (loginStep === 0
-    ? `<input id="lp" type="tel" placeholder="10-digit mobile number" value="${esc(F.lp || "")}"><button class="big" id="sendotp">Send OTP</button>`
-    : `<input id="otp" type="tel" placeholder="Enter OTP"><button class="big" id="verify">Verify</button>`) + `<div class="err">${esc(loginMsg)}</div></div>`;
 }
 function loyHTML(L) {
   const dots = L.N <= 10 ? `<div class="stamps">${Array.from({ length: L.N }, (_, i) => `<span class="dot ${i < L.stamp ? "on" : ""}">${i < L.stamp ? "✓" : ""}</span>`).join("")}</div>` : "";
@@ -73,40 +69,14 @@ function loyHTML(L) {
     ? `<b>Free offer unlocked: ${esc(L.reward)}</b>`
     : `${L.N - L.stamp} more visit(s) to get: ${esc(L.reward)}`}</div>${L.avail ? `<label style="margin-top:8px"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto"> Use my free reward on this order</label>` : ""}</div>`;
 }
-function wireLogin() {
-  on("sendotp", sendOtp); on("verify", verify); on("lo", () => signOut(auth));
-}
-async function sendOtp() {
-  keep();
-  const p = (F.lp || "").replace(/\D/g, "").slice(-10);
-  if (p.length !== 10) { loginMsg = "Enter a 10-digit mobile number."; return redraw(); }
-  loginMsg = "Sending OTP…"; redraw();
-  try {
-    if (!rv) rv = new RecaptchaVerifier(auth, "rc", { size: "invisible" });
-    cr = await signInWithPhoneNumber(auth, "+91" + p, rv);
-    loginStep = 1; loginMsg = "OTP sent to +91" + p;
-  } catch (e) {
-    loginMsg = "Could not send OTP (" + (e.code || "error") + ").";
-    try { rv && rv.clear(); } catch (_) {} rv = null;
-  }
-  redraw();
-}
-async function verify() {
-  try { await cr.confirm($("otp").value.trim()); }
-  catch (e) { loginMsg = "Wrong OTP. Try again."; redraw(); }
-}
-function redraw() { oid ? track() : draw(); }
 
 function draw() {
-  if (!R) return;
-  if (!authReady) { app.innerHTML = `<h1>${esc(R.name)}</h1><div class="mu">Loading…</div>`; return; }
-  if (!user) { app.innerHTML = `<h1>${esc(R.name)}</h1><div class="mu">Login with your mobile number to see the menu and order.</div>` + loginHTML(); wireLogin(); return; }
+  if (!R || placing) return;
   const c = calc(), L = loy(), my = mine.filter(o => o.rid === rid).slice(0, 5);
   app.innerHTML = `<h1>${esc(R.name)}</h1>
   ${R.desc ? `<div class="card">${esc(R.desc).replace(/\n/g, "<br>")}</div>` : ""}
   ${(R.offers || []).length ? `<div class="card" style="border-color:var(--ac)"><b>🎉 Offers</b>${R.offers.map(x => `<div>• ${esc(x)}</div>`).join("")}</div>` : ""}
-  ${user ? `<div class="row mu"><span>📱 ${esc(user.phoneNumber)}</span><button id="lo">Logout</button></div>` : loginHTML()}
-  ${L && user ? loyHTML(L) : ""}
+  ${L ? loyHTML(L) : ""}
   <div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-m="dinein">Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-m="delivery">Home delivery</button></div>
   <div class="card">${mode === "delivery"
     ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><div class="mu">Delivery ₹${R.fee || 0}${R.free ? ` (free above ₹${R.free})` : ""}</div>`
@@ -121,28 +91,38 @@ function draw() {
   app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => {
     keep(); const i = +b.dataset.i; cart[i] = Math.max(0, (cart[i] || 0) + +b.dataset.d); SV("cart-" + rid, cart); draw();
   });
-  on("place", place); wireLogin();
+  on("place", place);
 }
 async function place() {
+  if (placing) return;
   keep();
   const c = calc(), L = loy(), err = $("err");
-  if (!user) { err.textContent = "Please login with your mobile number first."; return; }
   if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
+  if (mode === "dinein" && !F.table?.trim()) { err.textContent = "Please enter your table number."; return; }
   const items = R.menu.map((m, i) => ({ n: m.n, p: m.p, q: cart[i] || 0 })).filter(x => x.q);
   const useReward = !!(redeem && L && L.avail);
+  // placing=true stops draw() from re-rendering while the silent sign-in and the order are in flight.
+  placing = true;
   const btn = $("place"); btn.disabled = true; btn.textContent = "Sending…";
   try {
+    await authReady;
+    const u = auth.currentUser || (await signInAnonymously(auth)).user;
     const d = await addDoc(collection(db, "orders"), {
-      uid: user.uid, rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
-      name: F.name || "", phone: F.phone || user.phoneNumber, addr: F.addr || "", table: F.table || "", pay: F.pay,
+      uid: u.uid, rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
+      name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
       redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.done : 0, status: 0, createdAt: serverTimestamp() });
     cart = {}; SV("cart-" + rid, {}); redeem = false;
     location.href = "?o=" + d.id;
-  } catch (e) { err.textContent = "Could not send order. Try again."; btn.disabled = false; btn.textContent = "Place order"; }
+  } catch (e) {
+    placing = false; draw();
+    $("err").textContent = e.code === "auth/operation-not-allowed"
+      ? "Ordering is not switched on yet. Owner: enable Anonymous sign-in in Firebase Authentication."
+      : "Could not send order. Try again.";
+  }
 }
 function track() {
   if (unTrack) { unTrack(); unTrack = null; }
-  if (!user) { app.innerHTML = `<h1>Order tracking</h1>` + loginHTML(); wireLogin(); return; }
+  if (!user) { app.innerHTML = `<h1>Order tracking</h1><div class="card mu">${NOPE}</div>`; return; }
   unTrack = onSnapshot(doc(db, "orders", oid), s => {
     if (!s.exists()) { app.textContent = "Order not found."; return; }
     const o = s.data(), steps = STEPS[kind(o)], ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
@@ -154,5 +134,5 @@ function track() {
     ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a>` : ""}
     <p><a href="?r=${esc(o.rid)}">‹ Back to menu</a></p>
     <p class="mu">This page updates live.</p>`;
-  }, () => { app.textContent = "Cannot open this order. Login with the same mobile number you used to order."; });
+  }, () => { app.textContent = NOPE; });
 }
