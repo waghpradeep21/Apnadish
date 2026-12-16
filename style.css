@@ -15,3 +15,6 @@ input,select{width:100%;background:var(--bg);color:var(--tx);border:1px solid va
 .step{display:flex;gap:10px;align-items:center;padding:5px 0}
 .dot{width:20px;height:20px;border-radius:50%;background:var(--bd);color:#fff;display:grid;place-items:center;font-size:12px}
 .done .dot{background:var(--ok)}.done{opacity:1}.step:not(.done){opacity:.45}
+textarea{width:100%;background:var(--bg);color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:9px;font-size:14px;margin-bottom:8px;min-height:70px;font-family:inherit}
+label{display:block;font-size:12px;color:var(--mu);margin:2px 0 4px}
+.stamps{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.dot.on{background:var(--ok)}
