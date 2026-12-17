@@ -69,7 +69,7 @@ function loginHTML() {
 async function gLogin() {
   loginMsg = "";
   try { await signInWithPopup(auth, new GoogleAuthProvider()); }
-  catch (e) { loginMsg = "Login failed (" + (e.code || "error") + ")."; oid ? track() : draw(); }
+  catch (e) { loginMsg = "Login failed (" + (e.code || "error") + ") on domain: " + location.hostname + ". " + (e.message || ""); oid ? track() : draw(); }
 }
 function loyHTML(L) {
   const dots = Array.from({ length: L.N }, (_, i) => i < L.N - 1
