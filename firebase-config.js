@@ -7,6 +7,6 @@ export const firebaseConfig = {
   appId: "1:36696797866:web:6b1ec71b88265ce65f16d3"
 };
 // Platform admin email (the account that creates restaurants). Must match the email in firestore.rules.
-export const ADMIN_EMAIL = "wagmarepradeep546@gmail.com , waghpradeep21@gmail.com";
+export const ADMIN_EMAIL = "wagmarepradeep546@gmail.com";
 // Restaurant usernames are turned into fake emails like dawath@restaurants.invalid (never receives mail)
 export const USER_DOMAIN = "restaurants.invalid";
