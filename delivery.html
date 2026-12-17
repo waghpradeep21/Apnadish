@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order Direct</title><link rel="stylesheet" href="style.css"></head>
+<body><div id="app">Loading…</div>
+<script>
+function showErr(m){var a=document.getElementById("app");if(a&&a.textContent.trim()==="Loading…")a.textContent="Error: "+m}
+window.addEventListener("error",function(e){showErr(e.message||("failed to load "+((e.target&&(e.target.src||e.target.href))||"a file")))},true);
+window.addEventListener("unhandledrejection",function(e){showErr((e.reason&&(e.reason.code||e.reason.message))||"unknown")});
+</script>
+<script type="module" src="delivery.js"></script></body></html>
