@@ -2,7 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function isAdmin() {
-      return request.auth != null && request.auth.token.email == 'wagmarepradeep546@gmail.com';
+      return request.auth != null && request.auth.token.email == 'waghpradeep21@gmail.com';
     }
     function rest(rid) {
       return get(/databases/$(database)/documents/restaurants/$(rid)).data;
@@ -16,22 +16,33 @@ service cloud.firestore {
       allow update: if isAdmin() || (request.auth != null
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['name','desc','offers','wa','fee','free','loyalty','boys','menu','blocked','mustChange']));
+             .hasOnly(['name','desc','offers','wa','fee','free','loyalty','boys','boyUids','menu','blocked','mustChange']));
     }
     match /orders/{o} {
       allow create: if request.auth != null
                     && request.auth.token.firebase.sign_in_provider == 'google.com'
                     && request.resource.data.uid == request.auth.uid
-                    && request.resource.data.status == 0
+                    && request.resource.data.status == 'pending'
                     && request.resource.data.items.size() > 0
                     && request.resource.data.items.size() <= 30
                     && rest(request.resource.data.rid).get('active', true) != false
                     && !(request.auth.uid in rest(request.resource.data.rid).get('blocked', []));
       allow get, list: if isAdmin()
                        || (request.auth != null && resource.data.uid == request.auth.uid)
+                       || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid)
                        || isOwner(resource.data.rid);
-      allow update: if isOwner(resource.data.rid)
-                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy']);
+      allow update: if (isOwner(resource.data.rid)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid']))
+                    || (request.auth != null
+                        && resource.data.get('boyUid', '') == request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+                        && request.resource.data.status in ['out_for_delivery','delivered'])
+                    || (request.auth != null
+                        && resource.data.uid == request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+                        && request.resource.data.status == 'cancelled'
+                        && resource.data.status in ['pending','confirmed',0,1]);
+      allow delete: if isAdmin() || (isOwner(resource.data.rid) && resource.data.status in ['cancelled',-1]);
     }
   }
 }
