@@ -1,0 +1,16 @@
+{
+  "id": "./?app=partner",
+  "name": "Apnadish Partner",
+  "short_name": "Partner",
+  "description": "Restaurant and delivery partner app",
+  "start_url": "./admin.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#faf7f2",
+  "theme_color": "#e8590c",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
