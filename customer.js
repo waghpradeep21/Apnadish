@@ -3,7 +3,7 @@ import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from
 import { doc, getDoc, addDoc, updateDoc, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = document.getElementById("app");
-const P = new URLSearchParams(location.search), rid = P.get("r"), oid = P.get("o"), lock = P.get("m") === "delivery";
+const P = new URLSearchParams(location.search), rid = P.get("r"), oid = P.get("o"), lock = false;
 const LS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const SV = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const $ = id => document.getElementById(id);

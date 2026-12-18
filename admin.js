@@ -110,7 +110,7 @@ function forcePw() {
 function dash() {
   const link = base + "?r=" + rid;
   app.innerHTML = `<div class="row"><h1>${esc(R.name)}</h1><button id="out">Logout</button></div>
-  <div class="card mu">Customer link (QR / WhatsApp / Instagram):<br><b style="word-break:break-all">${esc(link)}</b></div>
+  <div class="card mu">Customer link (WhatsApp / Instagram, opens Home delivery):<br><b style="word-break:break-all">${esc(link)}</b><br><br>Table QR link (opens Dine-in):<br><b style="word-break:break-all">${esc(link)}&amp;m=dinein</b></div>
   <div class="card"><div id="mon"></div><button id="msb" style="margin-top:8px">Show this month's sales and fee</button><div id="msr" class="mu" style="margin-top:6px"></div></div>
   <h3>Live orders</h3><div class="mu">Showing today and yesterday.</div><div id="orders" class="mu">No orders yet.</div>
   <h3>Restaurant info</h3><div class="card">
