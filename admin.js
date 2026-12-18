@@ -1,8 +1,8 @@
-import { db, auth, esc, STEPS, kind, isFinal, stepName, fee, isGoogle } from "./firebase.js";
+import { db, auth, esc, LABEL, sOf, isFinal, isOpen, next, stepName, fee, isGoogle, dayStr } from "./firebase.js";
 import { firebaseConfig, ADMIN_EMAIL, USER_DOMAIN } from "./firebase-config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, onSnapshot, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = document.getElementById("app"), $ = id => document.getElementById(id);
 const sauth = getAuth(initializeApp(firebaseConfig, "sec"));   // second auth, used only to create restaurant logins
@@ -97,7 +97,7 @@ async function load() {
 async function startRest(u) {
   try {
     const s = await getDocs(query(collection(db, "restaurants"), where("ownerUid", "==", u.uid)));
-    if (s.empty) { app.innerHTML = `<h1>No restaurant linked</h1><div class="card mu">This login is not linked to a restaurant. Contact the admin.</div><button id="out">Logout</button>`; $("out").onclick = () => signOut(auth); return; }
+    if (s.empty) { const bq = await getDocs(query(collection(db, "restaurants"), where("boyUids", "array-contains", u.uid))); if (!bq.empty) return boyDash(u, bq.docs[0].data()); app.innerHTML = `<h1>No restaurant linked</h1><div class="card mu">This login is not linked to a restaurant. Contact the admin.</div><button id="out">Logout</button>`; $("out").onclick = () => signOut(auth); return; }
     rid = s.docs[0].id; R = s.docs[0].data();
     R.boys = R.boys || []; R.offers = R.offers || []; R.loyalty = R.loyalty || { every: 0, reward: "" }; R.menu = R.menu || [];
     R.mustChange ? forcePw() : dash();
@@ -111,8 +111,8 @@ function dash() {
   const link = base + "?r=" + rid;
   app.innerHTML = `<div class="row"><h1>${esc(R.name)}</h1><button id="out">Logout</button></div>
   <div class="card mu">Customer link (QR / WhatsApp / Instagram):<br><b style="word-break:break-all">${esc(link)}</b></div>
-  <div class="card" id="mon"></div>
-  <h3>Live orders</h3><div id="orders" class="mu">No orders yet.</div>
+  <div class="card"><div id="mon"></div><button id="msb" style="margin-top:8px">Show this month's sales and fee</button><div id="msr" class="mu" style="margin-top:6px"></div></div>
+  <h3>Live orders</h3><div class="mu">Showing today and yesterday.</div><div id="orders" class="mu">No orders yet.</div>
   <h3>Restaurant info</h3><div class="card">
     <label>Name</label><input id="rn" value="${esc(R.name)}">
     <label>Description (customers see this)</label><textarea id="rdesc">${esc(R.desc || "")}</textarea>
@@ -128,6 +128,14 @@ function dash() {
   <button class="big" id="save" style="margin-top:12px">Save all</button><div class="mu" id="sm"></div>
   <h3>Change password</h3><div class="card">${pwHTML("d")}</div>`;
   $("out").onclick = () => signOut(auth); $("dgo").onclick = () => changePw("d");
+  $("msb").onclick = async () => {
+    $("msr").textContent = "Loading…";
+    try {
+      const s = await getDocs(query(collection(db, "orders"), where("rid", "==", rid), where("month", "==", dayStr().slice(0, 7))));
+      const sales = s.docs.map(d => d.data()).filter(isFinal).reduce((x, o) => x + o.total, 0);
+      $("msr").innerHTML = `This month: <b>₹${sales}</b> · Platform fee: <b>₹${fee(sales, R.flat)}</b> (${sales > 10000 ? "10% of sales" : "monthly plan"})`;
+    } catch (e) { $("msr").textContent = "Could not load."; }
+  };
   drawBoys(); drawMenu();
   $("addb").onclick = () => { readBoys(); R.boys.push({ n: "", ph: "" }); drawBoys(); };
   $("add").onclick = () => { readMenu(); R.menu.push({ n: "New item", p: 100, d: "", v: true }); drawMenu(); };
@@ -136,31 +144,31 @@ function dash() {
     R.name = $("rn").value; R.desc = $("rdesc").value; R.offers = $("roff").value.split("\n").map(s => s.trim()).filter(Boolean);
     R.wa = $("rwa").value; R.fee = +$("rfee").value || 0; R.free = +$("rfree").value || 0;
     R.loyalty = { every: Math.max(0, Math.floor(+$("rev").value || 0)), reward: $("rrw").value.trim() };
-    R.boys = R.boys.filter(b => b.n.trim() && b.ph.trim());
+    R.boys = R.boys.filter(b => b.n.trim() && b.ph.trim()); R.boyUids = R.boys.map(b => b.uid).filter(Boolean);
     try {
-      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, loyalty: R.loyalty, boys: R.boys, menu: R.menu });
+      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, loyalty: R.loyalty, boys: R.boys, boyUids: R.boyUids, menu: R.menu });
       $("sm").textContent = "Saved ✓"; drawBoys();
     } catch (e) { $("sm").textContent = "Could not save. Check login and rules."; }
   };
   first = true;
-  unsub = onSnapshot(query(collection(db, "orders"), where("rid", "==", rid)), s => {
+  unsub = onSnapshot(query(collection(db, "orders"), where("rid", "==", rid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
     if (!first && s.docChanges().some(c => c.type === "added")) beep();
     first = false;
     const list = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 9e12) - (a.createdAt?.seconds || 9e12));
-    const st = new Date(); st.setDate(1); st.setHours(0, 0, 0, 0);
-    const sales = list.filter(o => isFinal(o) && (o.createdAt?.seconds || 0) >= st.getTime() / 1000).reduce((a, o) => a + o.total, 0);
-    $("mon").innerHTML = `<b>This month</b><div>Completed sales: <b>₹${sales}</b></div><div class="mu">Platform fee: ₹${fee(sales, R.flat)} (${sales > 10000 ? "10% of sales" : "monthly plan"})</div>`;
+    const sales = list.filter(o => isFinal(o) && o.day === dayStr()).reduce((x, o) => x + o.total, 0);
+    $("mon").innerHTML = `<b>Today</b><div>Completed sales: <b>₹${sales}</b></div>`;
     $("orders").innerHTML = list.length ? list.map(card).join("") : "No orders yet.";
-    document.querySelectorAll("[data-adv]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.adv), { status: +b.dataset.next }));
-    document.querySelectorAll("[data-rej]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.rej), { status: -1 }));
+    document.querySelectorAll("[data-adv]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.adv), { status: b.dataset.next }));
+    document.querySelectorAll("[data-rej]").forEach(b => b.onclick = () => { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", b.dataset.rej), { status: "cancelled" }); });
+    document.querySelectorAll("[data-odel]").forEach(b => b.onclick = () => { if (confirm("Delete this cancelled order permanently?")) deleteDoc(doc(db, "orders", b.dataset.odel)); });
     document.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { updateDoc(doc(db, "restaurants", rid), { blocked: arrayUnion(b.dataset.blk) }); b.textContent = "Blocked"; });
     document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = () => {
-      const b = R.boys[+sel.value]; updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null });
+      const b = sel.value === "" ? null : R.boys[+sel.value]; updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null });
     });
   });
 }
 function card(o) {
-  const st = STEPS[kind(o)], last = st.length - 1, ph = String(o.phone || "").replace(/\D/g, "").slice(-10), open = o.status >= 0 && o.status < last;
+  const s = sOf(o), nx = next(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10), open = isOpen(o);
   const sel = o.mode === "delivery" && open && R.boys.length
     ? `<select data-boy="${o.id}"><option value="">Assign delivery boy</option>${R.boys.map((b, i) => `<option value="${i}" ${o.boy && o.boy.ph === b.ph ? "selected" : ""}>${esc(b.n)}</option>`).join("")}</select>` : (o.boy ? `<div class="mu">🛵 ${esc(o.boy.n)}</div>` : "");
   return `<div class="card"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()} · ${o.mode === "delivery" ? "🛵 Delivery" : "Table " + esc(o.table)}</b><span class="mu">${stepName(o)}</span></div>
@@ -169,8 +177,9 @@ function card(o) {
   ${o.redeem ? `<div><b>🎁 FREE REWARD: ${esc(o.reward)}</b></div>` : ""}
   ${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)} · ${esc(o.addr)}</div>` : ""}
   ${sel}
-  <div class="row" style="margin-top:8px"><b>₹${o.total} · ${esc(o.pay)}</b><span>${ph ? `<a class="btn" href="tel:+91${ph}">📞</a> ` : ""}${open ? `<button data-adv="${o.id}" data-next="${o.status + 1}">→ ${st[o.status + 1]}</button>` : (o.status === -1 ? "❌" : "✓")}</span></div>
-  ${o.status === 0 ? `<div class="row" style="margin-top:6px"><button data-rej="${o.id}">Reject (fake)</button><button data-blk="${esc(o.uid)}">Block customer</button></div>` : ""}</div>`;
+  <div class="row" style="margin-top:8px"><b>₹${o.total} · ${esc(o.pay)}</b><span>${ph ? `<a class="btn" href="tel:+91${ph}">📞</a> ` : ""}${nx ? `<button data-adv="${o.id}" data-next="${nx}">→ ${LABEL[nx]}</button>` : (s === "cancelled" ? "❌" : "✓")}</span></div>
+  ${["pending", "confirmed", "preparing"].includes(s) ? `<div class="row" style="margin-top:6px"><button data-rej="${o.id}">Cancel order</button>${s === "pending" ? `<button data-blk="${esc(o.uid)}">Block customer</button>` : ""}</div>` : ""}
+  ${s === "cancelled" ? `<div style="margin-top:6px"><button data-odel="${o.id}">Delete</button></div>` : ""}</div>`;
 }
 function drawMenu() {
   $("menu").innerHTML = R.menu.map((m, i) => `<div class="card row"><input class="mn" value="${esc(m.n)}" style="flex:1;margin:0"><select class="mv" style="width:96px;margin:0"><option value="1" ${m.v === false ? "" : "selected"}>🟢 Veg</option><option value="0" ${m.v === false ? "selected" : ""}>🔴 Non-veg</option></select><input class="mp" type="number" value="${m.p}" style="width:76px;margin:0"><button data-del="${i}">×</button></div>`).join("");
@@ -181,11 +190,48 @@ function readMenu() {
   R.menu = R.menu.map((m, i) => n[i] ? { ...m, n: n[i].value, p: +p[i].value || 0, v: v[i].value === "1" } : m);
 }
 function drawBoys() {
-  $("boys").innerHTML = R.boys.map((b, i) => `<div class="card row"><input class="bn" placeholder="Name" value="${esc(b.n)}" style="flex:1;margin:0"><input class="bp" type="tel" placeholder="Phone" value="${esc(b.ph)}" style="width:130px;margin:0"><button data-delb="${i}">×</button></div>`).join("");
+  $("boys").innerHTML = R.boys.map((b, i) => `<div class="card"><div class="row"><input class="bn" placeholder="Name" value="${esc(b.n)}" style="flex:1;margin:0"><input class="bp" type="tel" placeholder="Phone" value="${esc(b.ph)}" style="width:130px;margin:0"><button data-delb="${i}">×</button></div>
+    ${b.uid ? `<div class="mu" style="margin-top:6px">🔑 Login username: <b>${esc(b.un)}</b></div>`
+      : `<div class="mu" style="margin-top:6px">Create a login for this delivery boy:</div><div class="row"><input id="bu${i}" placeholder="Username" autocapitalize="none" style="margin:0"><input id="bw${i}" placeholder="Password (6+)" style="margin:0"><button data-mkb="${i}">Create</button></div><div class="err" id="be${i}"></div>`}</div>`).join("");
   document.querySelectorAll("[data-delb]").forEach(b => b.onclick = () => { readBoys(); R.boys.splice(+b.dataset.delb, 1); drawBoys(); });
+  document.querySelectorAll("[data-mkb]").forEach(b => b.onclick = async () => {
+    const i = +b.dataset.mkb; readBoys();
+    const un = $("bu" + i).value.trim().toLowerCase(), pw = $("bw" + i).value;
+    if (!R.boys[i].n.trim() || !R.boys[i].ph.trim()) { $("be" + i).textContent = "Enter name and phone first."; return; }
+    try {
+      const uid = await mkUser(un, pw);
+      R.boys[i].uid = uid; R.boys[i].un = un; R.boyUids = R.boys.map(x => x.uid).filter(Boolean);
+      await updateDoc(doc(db, "restaurants", rid), { boys: R.boys, boyUids: R.boyUids });
+      drawBoys();
+    } catch (e) { $("be" + i).textContent = errTxt(e); }
+  });
 }
 function readBoys() {
   const n = [...document.querySelectorAll(".bn")], p = [...document.querySelectorAll(".bp")];
-  R.boys = R.boys.map((b, i) => n[i] ? { n: n[i].value, ph: p[i].value } : b);
+  R.boys = R.boys.map((b, i) => n[i] ? { ...b, n: n[i].value, ph: p[i].value } : b);
+}
+/* ---------------- Delivery boy ---------------- */
+function boyDash(u, rest) {
+  app.innerHTML = `<div class="row"><h1>🛵 ${esc(rest.name)}</h1><button id="out">Logout</button></div>
+  <div id="bo" class="mu">No active deliveries.</div><h3>Change password</h3><div class="card">${pwHTML("b")}</div>`;
+  $("out").onclick = () => signOut(auth); $("bgo").onclick = () => changePw("b");
+  let f = true;
+  unsub = onSnapshot(query(collection(db, "orders"), where("boyUid", "==", u.uid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
+    if (!f && s.docChanges().some(c => c.type === "added")) beep();
+    f = false;
+    const list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(isOpen).sort((a, b) => (a.createdAt?.seconds || 9e12) - (b.createdAt?.seconds || 9e12));
+    $("bo").innerHTML = list.length ? list.map(o => {
+      const st = sOf(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10);
+      return `<div class="card"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()} · ₹${o.total}</b><span class="mu">${stepName(o)}</span></div>
+      <div style="margin:6px 0">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
+      <div>👤 ${esc(o.name)}</div><div class="mu">📍 ${esc(o.addr)}</div>
+      <div class="row" style="margin:8px 0">${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}<a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addr || "")}">🗺 Map</a></div>
+      <div><b>${o.pay === "Cash" ? "Collect ₹" + o.total + " cash" : "Payment: " + esc(o.pay)}</b></div>
+      ${st === "pending" ? `<div class="mu">Waiting for the kitchen to accept.</div>` : st === "out_for_delivery"
+        ? `<button class="big" style="margin-top:8px" data-bs="${o.id}" data-to="delivered">Mark delivered</button>`
+        : `<button class="big" style="margin-top:8px" data-bs="${o.id}" data-to="out_for_delivery">Start delivery</button>`}</div>`;
+    }).join("") : "No active deliveries.";
+    document.querySelectorAll("[data-bs]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.bs), { status: b.dataset.to }));
+  }, () => {});
 }
 function beep() { try { const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.frequency.value = 880; o.start(); o.stop(a.currentTime + 0.4); } catch (e) {} }

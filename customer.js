@@ -1,6 +1,6 @@
-import { db, auth, esc, STEPS, kind, isFinal, stepName, isGoogle } from "./firebase.js";
+import { db, auth, esc, FLOW, LABEL, kind, sOf, sidx, isFinal, isOpen, stepName, isGoogle, dayStr } from "./firebase.js";
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, getDoc, addDoc, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, addDoc, updateDoc, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = document.getElementById("app");
 const P = new URLSearchParams(location.search), rid = P.get("r"), oid = P.get("o"), lock = P.get("m") === "delivery";
@@ -42,7 +42,7 @@ function watchMine() {
 function loy() {
   if (!R || !R.loyalty || !R.loyalty.every || R.loyalty.every < 2) return null;
   const N = R.loyalty.every;
-  const os = mine.filter(o => o.rid === rid && o.status !== -1).sort((a, b) => (a.createdAt?.seconds || 9e12) - (b.createdAt?.seconds || 9e12));
+  const os = mine.filter(o => o.rid === rid && sOf(o) !== "cancelled").sort((a, b) => (a.createdAt?.seconds || 9e12) - (b.createdAt?.seconds || 9e12));
   let cnt = 0, total = 0, claimed = false;
   os.forEach(o => {
     const fin = isFinal(o); if (fin) total++;
@@ -116,7 +116,7 @@ async function place() {
   keep();
   const c = calc(), L = loy(), err = $("err");
   if (!user) { err.textContent = "Please login first."; return; }
-  if (mine.filter(o => o.rid === rid && o.status !== -1 && !isFinal(o)).length >= 2) { err.textContent = "You already have 2 open orders here. Wait until they are completed."; return; }
+  if (mine.filter(o => o.rid === rid && isOpen(o)).length >= 2) { err.textContent = "You already have 2 open orders here. Wait until they are completed."; return; }
   if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
   const items = R.menu.map((m, i) => ({ n: m.n, p: m.p, q: cart[i] || 0 })).filter(x => x.q);
   const useReward = !!(redeem && L && L.avail);
@@ -125,7 +125,7 @@ async function place() {
     const d = await addDoc(collection(db, "orders"), {
       uid: user.uid, cname: user.displayName || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
       name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
-      redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: 0, createdAt: serverTimestamp() });
+      redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
     cart = {}; SV("cart-" + rid, {}); redeem = false;
     location.href = "?o=" + d.id;
   } catch (e) { err.textContent = "Could not send order. Try again."; btn.disabled = false; btn.textContent = "Place order"; }
@@ -136,13 +136,15 @@ function track() {
   if (!user) { app.innerHTML = `<h1>Order tracking</h1>` + loginHTML(); wireLogin(); return; }
   unTrack = onSnapshot(doc(db, "orders", oid), s => {
     if (!s.exists()) { app.textContent = "Order not found."; return; }
-    const o = s.data(), steps = STEPS[kind(o)], ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
+    const o = s.data(), steps = FLOW[kind(o)].map(k => LABEL[k]), si = sidx(o), ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
     app.innerHTML = `<h1>${esc(o.rname)}</h1><div class="mu">Order #${esc(oid.slice(0, 6).toUpperCase())} · ₹${o.total}</div>
     ${o.redeem ? `<div class="card">🎁 Free reward applied: <b>${esc(o.reward)}</b></div>` : ""}
-    ${o.status === -1 ? `<div class="card err">❌ This order was rejected by the restaurant.</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= o.status ? "done" : ""}"><span class="dot">${i <= o.status ? "✓" : ""}</span><span style="font-weight:${i === o.status ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
+    ${sOf(o) === "cancelled" ? `<div class="card err">❌ This order was cancelled.</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= si ? "done" : ""}"><span class="dot">${i <= si ? "✓" : ""}</span><span style="font-weight:${i === si ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
     ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
     <div class="card mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
     ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a>` : ""}
+    ${["pending", "confirmed"].includes(sOf(o)) ? `<button id="cx">Cancel order</button>` : `<div class="mu">Cancel is available only before the kitchen starts preparing.</div>`}
     <p><a href="?r=${esc(o.rid)}">‹ Back to menu</a></p><p class="mu">This page updates live.</p>`;
+    on("cx", () => { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", oid), { status: "cancelled" }); });
   }, () => { app.textContent = "Cannot open this order. Login with the same Google account you used to order."; });
 }
