@@ -1,16 +1,21 @@
 import { db, auth, esc, FLOW, LABEL, kind, sOf, sidx, isFinal, isOpen, stepName, isGoogle, dayStr } from "./firebase.js";
+import { splash } from "./ui.js";
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, getDoc, addDoc, updateDoc, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, addDoc, updateDoc, writeBatch, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = document.getElementById("app");
-const P = new URLSearchParams(location.search), rid = P.get("r"), oid = P.get("o"), lock = false;
+const P = new URLSearchParams(location.search), rid = P.get("r"), oid = P.get("o");
+const T = (P.get("t") || "").replace(/[^0-9a-zA-Z-]/g, "").slice(0, 6);   // table number from the table QR
 const LS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const SV = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const $ = id => document.getElementById(id);
-const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
-let R = null, user = null, mine = [], cart = LS("cart-" + rid) || {}, mode = P.get("m") === "dinein" ? "dinein" : "delivery", vf = "all", redeem = false;
+let R = null, user = null, mine = [], cart = LS("cart-" + rid) || {}, mode = (P.get("m") === "dinein" || T) ? "dinein" : "delivery";
+let vf = "", q = "", view = "menu", cartOpen = false, redeem = false;
+let map = null, bm = null, dm = null, unGps = null;
 let F = Object.assign({ pay: "UPI" }, LS("form") || {});
-let loginMsg = "", authReady = false, unMine = null, unTrack = null;
+if (T) F.table = T;
+let loginMsg = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
+const when = o => o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 
 onAuthStateChanged(auth, u => {
   authReady = true;
@@ -26,7 +31,7 @@ async function init() {
   try {
     const s = await getDoc(doc(db, "restaurants", rid));
     if (!s.exists()) { app.textContent = "Restaurant not found."; return; }
-    R = s.data(); draw();
+    R = s.data(); splash("Welcome to", R.name, rid); draw();
   } catch (e) { app.textContent = "Could not load restaurant: " + (e.code || e.message); }
 }
 function watchMine() {
@@ -52,24 +57,24 @@ function loy() {
   return { N, cnt: Math.min(cnt, N - 1), total, claimed, avail: !claimed && cnt >= N - 1, reward: R.loyalty.reward || "Free item" };
 }
 function calc() {
-  let q = 0, sub = 0;
-  (R.menu || []).forEach((m, i) => { const c = cart[i] || 0; q += c; sub += c * m.p; });
-  const fee = mode === "delivery" && q ? (R.free && sub >= R.free ? 0 : (R.fee || 0)) : 0;
-  return { q, sub, fee, total: sub + fee };
+  let q2 = 0, sub = 0;
+  (R.menu || []).forEach((m, i) => { const c = cart[i] || 0; q2 += c; sub += c * m.p; });
+  const fee = mode === "delivery" && q2 ? (R.free && sub >= R.free ? 0 : (R.fee || 0)) : 0;
+  return { q: q2, sub, fee, total: sub + fee };
 }
 function keep() {
   ["name", "phone", "addr", "table", "pay"].forEach(k => { const e = $(k); if (e) F[k] = e.value; });
   const rd = $("rd"); if (rd) redeem = rd.checked;
   SV("form", { name: F.name, phone: F.phone, addr: F.addr, pay: F.pay });
 }
-function loginHTML() {
-  const l = R && R.loyalty && R.loyalty.every >= 2 ? `<div class="mu">Every ${R.loyalty.every}th visit: ${esc(R.loyalty.reward || "free item")}</div>` : "";
-  return `<div class="card"><b>Login to order</b>${l}<button class="big" id="g" style="margin-top:8px">Continue with Google</button><div class="err">${esc(loginMsg)}</div></div>`;
-}
 async function gLogin() {
   loginMsg = "";
   try { await signInWithPopup(auth, new GoogleAuthProvider()); }
-  catch (e) { loginMsg = "Login failed (" + (e.code || "error") + ") on domain: " + location.hostname + ". " + (e.message || ""); oid ? track() : draw(); }
+  catch (e) { loginMsg = "Login failed (" + (e.code || "error") + ")."; oid ? track() : draw(); }
+}
+function loginHTML() {
+  const l = R && R.loyalty && R.loyalty.every >= 2 ? `<div class="mu">Every ${R.loyalty.every}th visit: ${esc(R.loyalty.reward || "free item")}</div>` : "";
+  return `<div class="card"><b>Login to order</b>${l}<button class="big gbtn" data-a="g" style="margin-top:10px">Continue with Google</button><div class="err">${esc(loginMsg)}</div></div>`;
 }
 function loyHTML(L) {
   const dots = Array.from({ length: L.N }, (_, i) => i < L.N - 1
@@ -78,73 +83,173 @@ function loyHTML(L) {
   const msg = L.avail ? `<b>🎁 Your next order is FREE: ${esc(L.reward)}!</b>`
     : L.claimed ? `Free reward claimed on your current order. A new track starts after it is completed.`
     : `${L.N - 1 - L.cnt} more visit(s), then visit #${L.N} gets: ${esc(L.reward)}`;
-  return `<div class="card"><b>🎁 My loyalty here</b><div class="stamps">${dots}</div><div class="mu">Total visits: <b>${L.total}</b> (dine-in + delivery)</div><div style="margin-top:4px">${msg}</div>${L.avail ? `<label style="margin-top:8px"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto"> Claim free reward on this order</label>` : ""}</div>`;
+  return `<div class="card"><b>🎁 My loyalty here</b><div class="stamps">${dots}</div><div class="mu">Total visits: <b>${L.total}</b> (dine-in + delivery)</div><div style="margin-top:4px">${msg}</div></div>`;
 }
-function wireLogin() { on("g", gLogin); on("lo", () => signOut(auth)); }
-
+const dishesHTML = () => {
+  const t = q.trim().toLowerCase();
+  const items = (R.menu || []).map((m, i) => ({ m, i })).filter(x => (!t || x.m.n.toLowerCase().includes(t)) && (vf === "" || (vf === "veg" ? x.m.v !== false : x.m.v === false)));
+  return items.map(({ m, i }) => { const n = cart[i] || 0; return `<div class="dish"><div><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span><b>${esc(m.n)}</b><div class="pr">₹${m.p}</div>${m.d ? `<div class="mu">${esc(m.d)}</div>` : ""}</div>
+    <div>${n ? `<div class="stp"><button data-d="-1" data-i="${i}">−</button><span>${n}</span><button data-d="1" data-i="${i}">+</button></div>` : `<button class="addb" data-d="1" data-i="${i}">ADD</button>`}</div></div>`; }).join("") || `<div class="mu" style="padding:16px 0">No dishes found.</div>`;
+};
+function menuHTML(L) {
+  const lm = L ? (L.avail ? `🎁 Your next order is FREE: ${esc(L.reward)}!` : L.claimed ? `🎁 Free reward claimed on your current order` : `🎁 ${L.N - 1 - L.cnt} more visit(s) to get: ${esc(L.reward)}`) : "";
+  return `${(R.offers || []).length ? `<div class="chips">${R.offers.map(x => `<div class="offer">🎉 ${esc(x)}</div>`).join("")}</div>` : ""}
+  ${lm ? `<div class="banner">${lm}</div>` : ""}
+  <input id="q" placeholder="🔍 Search dishes" value="${esc(q)}">
+  <div class="chips" style="padding-top:0"><button class="chip ${vf === "veg" ? "on" : ""}" data-a="veg" data-v="veg">🟢 Veg</button><button class="chip ${vf === "non" ? "on" : ""}" data-a="veg" data-v="non">🔴 Non-veg</button></div>
+  <div class="card" style="padding:0 14px" id="dishes">${dishesHTML()}</div>`;
+}
+function ordersHTML(L, my) {
+  return `${L ? loyHTML(L) : ""}` + (my.length ? my.map(o => `<a class="card oc s-${sOf(o)}" href="?o=${o.id}" style="display:block;text-decoration:none;color:inherit">
+    <div class="row"><b>#${o.id.slice(0, 6).toUpperCase()}</b><span class="pill p-${sOf(o)}">${stepName(o)}</span></div>
+    <div class="mu" style="margin:4px 0">${o.items.map(x => `${x.q}× ${esc(x.n)}`).join(", ")}</div>
+    <div class="row"><span class="mu">${when(o)}${o.boy ? " · 🛵 " + esc(o.boy.n) : ""}</span><b>₹${o.total}</b></div></a>`).join("") : `<div class="card mu">No orders yet.</div>`);
+}
+function sheetHTML(c, L) {
+  const lines = (R.menu || []).map((m, i) => ({ m, i })).filter(x => cart[x.i]);
+  const hint = mode === "delivery" && R.free ? (c.sub >= R.free ? "🎉 Free delivery applied" : `Add ₹${R.free - c.sub} more for free delivery`) : "";
+  return `<div class="sheet-bg" data-a="closecart"></div><div class="sheet">
+  <div class="row"><h3 style="margin:0">Your cart</h3><button data-a="closecart">✕</button></div>
+  <div class="card" style="margin-top:10px">${lines.map(({ m, i }) => `<div class="row" style="padding:7px 0"><span><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span>${esc(m.n)}</span>
+    <span class="stp" style="min-width:80px"><button data-d="-1" data-i="${i}">−</button><span>${cart[i]}</span><button data-d="1" data-i="${i}">+</button></span><b>₹${m.p * cart[i]}</b></div>`).join("")}</div>
+  ${T ? "" : `<div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-a="mode" data-m="dinein">🍽️ Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-a="mode" data-m="delivery">🛵 Home delivery</button></div>`}
+  <div class="card">${mode === "delivery"
+    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Use my current location"}</button><div class="mu" style="margin-bottom:8px">${F.locErr ? "Could not get location. Allow location access and try again." : "Helps the delivery partner find you (optional)."}</div>`
+    : `${T ? `<div class="row" style="margin-bottom:8px"><b>🍽️ Table ${esc(T)}</b><span class="mu">set from the QR code</span></div>` : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}<input id="phone" type="tel" placeholder="Your mobile number" value="${esc(F.phone)}">`}
+    <label>Payment</label><select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
+  ${L && L.avail ? `<div class="card"><label style="font-size:14px;color:var(--tx)"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto;margin:0 8px 0 0"> 🎁 Claim free reward: ${esc(L.reward)}</label></div>` : ""}
+  <div class="card bill"><div><span>Item total</span><span>₹${c.sub}</span></div>${mode === "delivery" ? `<div><span>Delivery fee</span><span>${c.fee ? "₹" + c.fee : "Free"}</span></div>` : ""}<div class="t"><span>To pay</span><span>₹${c.total}</span></div>${hint ? `<div class="mu" style="display:block">${hint}</div>` : ""}</div>
+  <div class="err" id="err"></div>
+  <button class="big" data-a="place">Place order · ₹${c.total}</button></div>`;
+}
 function draw() {
   if (!R) return;
-  if (!authReady) { app.innerHTML = `<h1>${esc(R.name)}</h1><div class="mu">Loading…</div>`; return; }
-  if (R.active === false) { app.innerHTML = `<h1>${esc(R.name)}</h1><div class="card">This restaurant is not taking orders right now.</div>`; return; }
-  if (!user) { app.innerHTML = `<h1>${esc(R.name)}</h1><div class="mu">Login to see the menu and order.</div>` + loginHTML(); wireLogin(); return; }
-  const c = calc(), L = loy(), my = mine.filter(o => o.rid === rid).slice(0, 5);
-  const items = (R.menu || []).map((m, i) => ({ m, i })).filter(x => vf === "all" || (vf === "veg" ? x.m.v !== false : x.m.v === false));
-  app.innerHTML = `<h1>${esc(R.name)}</h1>
-  ${R.desc ? `<div class="card">${esc(R.desc).replace(/\n/g, "<br>")}</div>` : ""}
-  ${(R.offers || []).length ? `<div class="card" style="border-color:var(--ac)"><b>🎉 Offers</b>${R.offers.map(x => `<div>• ${esc(x)}</div>`).join("")}</div>` : ""}
-  <div class="row mu"><span>👤 ${esc(user.displayName || user.email || "")}</span><button id="lo">Logout</button></div>
-  ${L ? loyHTML(L) : ""}
-  ${lock ? "" : `<div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-m="dinein">Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-m="delivery">Home delivery</button></div>`}
-  <div class="card">${mode === "delivery"
-    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call to confirm)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><div class="mu">Delivery ₹${R.fee || 0}${R.free ? ` (free above ₹${R.free})` : ""}</div>`
-    : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}
-    <select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
-  <div class="tabs"><button class="${vf === "all" ? "on" : ""}" data-v="all">All</button><button class="${vf === "veg" ? "on" : ""}" data-v="veg">🟢 Veg</button><button class="${vf === "non" ? "on" : ""}" data-v="non">🔴 Non-veg</button></div>
-  ${items.map(({ m, i }) => `<div class="card row"><div><b><span class="vd" style="color:${m.v === false ? "#e03131" : "#2b8a3e"}"></span>${esc(m.n)}</b><div class="mu">${esc(m.d || "")}</div><b>₹${m.p}</b></div>
-    <div class="row">${cart[i] ? `<button data-d="-1" data-i="${i}">−</button><b>${cart[i]}</b>` : ""}<button data-d="1" data-i="${i}">${cart[i] ? "+" : "Add"}</button></div></div>`).join("") || `<div class="mu">No items in this filter.</div>`}
-  ${my.length ? `<h3>My orders</h3>${my.map(o => `<a class="card row" style="text-decoration:none;color:inherit" href="?o=${o.id}"><span><b>#${o.id.slice(0, 6).toUpperCase()}</b> · ₹${o.total}<div class="mu">${stepName(o)}${o.boy ? " · 🛵 " + esc(o.boy.n) : ""}</div></span><span class="mu">Track ›</span></a>`).join("")}` : ""}
-  <div class="err" id="err"></div>
-  <div class="bar"><button class="big" id="place" ${c.q ? "" : "disabled"}>${c.q ? `Place order · ₹${c.total}` : "Add items to order"}</button></div>`;
-  app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { keep(); mode = b.dataset.m; draw(); });
-  app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { keep(); vf = b.dataset.v; draw(); });
-  app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => {
-    keep(); const i = +b.dataset.i; cart[i] = Math.max(0, (cart[i] || 0) + +b.dataset.d); SV("cart-" + rid, cart); draw();
-  });
-  on("place", place); wireLogin();
+  if (!authReady) { app.innerHTML = `<div class="hero"><h1>${esc(R.name)}</h1><div class="hd">Loading…</div></div>`; return; }
+  if (R.active === false) { app.innerHTML = `<div class="hero"><h1>${esc(R.name)}</h1></div><div class="card">This restaurant is not taking orders right now.</div>`; return; }
+  if (!user) {
+    app.innerHTML = `<div class="hero"><div class="hs">Welcome to</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>` + loginHTML();
+    return;
+  }
+  const c = calc(), L = loy(), my = mine.filter(o => o.rid === rid), openN = my.filter(isOpen).length;
+  if (cartOpen && !c.q) cartOpen = false;
+  document.body.style.overflow = cartOpen ? "hidden" : "";
+  const first = (user.displayName || "").split(" ")[0] || "Account";
+  app.innerHTML = `<div class="hero"><div class="row"><span class="hs">Welcome to</span><button class="ghost" data-a="lo">${esc(first)} · Logout</button></div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
+  <div class="tabs"><button class="${view === "menu" ? "on" : ""}" data-a="view" data-v="menu">Menu</button><button class="${view === "orders" ? "on" : ""}" data-a="view" data-v="orders">My orders${openN ? ` (${openN})` : ""}</button></div>
+  ${view === "menu" ? menuHTML(L) : ordersHTML(L, my)}
+  ${c.q && view === "menu" ? `<div class="cartbar" data-a="opencart"><span><b>${c.q} item${c.q > 1 ? "s" : ""}</b> · ₹${c.sub}</span><b>View cart ›</b></div>` : ""}
+  ${cartOpen ? sheetHTML(c, L) : ""}`;
 }
+app.addEventListener("click", e => {
+  const t = e.target.closest("[data-a],[data-i]"); if (!t) return;
+  if (t.dataset.i !== undefined) {
+    keep(); const i = +t.dataset.i; cart[i] = Math.max(0, (cart[i] || 0) + +t.dataset.d); SV("cart-" + rid, cart);
+    oid ? 0 : draw(); return;
+  }
+  const a = t.dataset.a;
+  if (a === "g") gLogin();
+  else if (a === "lo") signOut(auth);
+  else if (a === "view") { view = t.dataset.v; draw(); }
+  else if (a === "veg") { vf = vf === t.dataset.v ? "" : t.dataset.v; draw(); }
+  else if (a === "opencart") { cartOpen = true; draw(); }
+  else if (a === "closecart") { keep(); cartOpen = false; draw(); }
+  else if (a === "mode") { keep(); mode = t.dataset.m; draw(); }
+  else if (a === "loc") { keep(); F.locErr = false; navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { F.lat = p.coords.latitude; F.lng = p.coords.longitude; draw(); }, () => { F.locErr = true; draw(); }, { enableHighAccuracy: true, timeout: 15000 }) : (F.locErr = true, draw()); }
+  else if (a === "place") place();
+  else if (a === "cx") { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", oid), { status: "cancelled" }); }
+});
+app.addEventListener("input", e => { if (e.target.id === "q") { q = e.target.value; const d = $("dishes"); if (d) d.innerHTML = dishesHTML(); } });
+
 async function place() {
   keep();
   const c = calc(), L = loy(), err = $("err");
   if (!user) { err.textContent = "Please login first."; return; }
   if (mine.filter(o => o.rid === rid && isOpen(o)).length >= 2) { err.textContent = "You already have 2 open orders here. Wait until they are completed."; return; }
+  if (mode === "dinein" && !(F.table || "").trim()) { err.textContent = "Please enter your table number."; return; }
+  if (mode === "dinein" && (F.phone || "").replace(/\D/g, "").length < 10) { err.textContent = "Please enter your 10-digit mobile number."; return; }
   if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
   const items = R.menu.map((m, i) => ({ n: m.n, p: m.p, q: cart[i] || 0 })).filter(x => x.q);
   const useReward = !!(redeem && L && L.avail);
-  const btn = $("place"); btn.disabled = true; btn.textContent = "Sending…";
+  const btn = document.querySelector('[data-a="place"]'); btn.disabled = true; btn.textContent = "Sending…";
   try {
-    const d = await addDoc(collection(db, "orders"), {
+    const ref = doc(collection(db, "orders")), code = String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
+    const bt = writeBatch(db);
+    bt.set(ref, {
       uid: user.uid, cname: user.displayName || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
       name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
-      redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
-    cart = {}; SV("cart-" + rid, {}); redeem = false;
+      estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: mode === "delivery" && F.lat ? { lat: F.lat, lng: F.lng } : null, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
+    if (mode === "delivery") bt.set(doc(db, "orderCodes", ref.id), { uid: user.uid, code });   // delivery OTP, readable only by this customer
+    await bt.commit(); const d = ref;
+    cart = {}; SV("cart-" + rid, {}); redeem = false; F.lat = F.lng = undefined; document.body.style.overflow = "";
     location.href = "?o=" + d.id;
   } catch (e) { err.textContent = "Could not send order. Try again."; btn.disabled = false; btn.textContent = "Place order"; }
 }
 function track() {
   if (unTrack) { unTrack(); unTrack = null; }
+  if (etaTimer) { clearInterval(etaTimer); etaTimer = null; }
+  stopMap();
   if (!authReady) return;
-  if (!user) { app.innerHTML = `<h1>Order tracking</h1>` + loginHTML(); wireLogin(); return; }
-  unTrack = onSnapshot(doc(db, "orders", oid), s => {
+  if (!user) { app.innerHTML = `<div class="hero"><h1>Order tracking</h1></div>` + loginHTML(); return; }
+  unTrack = onSnapshot(doc(db, "orders", oid), async s => {
     if (!s.exists()) { app.textContent = "Order not found."; return; }
-    const o = s.data(), steps = FLOW[kind(o)].map(k => LABEL[k]), si = sidx(o), ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
-    app.innerHTML = `<h1>${esc(o.rname)}</h1><div class="mu">Order #${esc(oid.slice(0, 6).toUpperCase())} · ₹${o.total}</div>
-    ${o.redeem ? `<div class="card">🎁 Free reward applied: <b>${esc(o.reward)}</b></div>` : ""}
+    const o = s.data();
+    let otp = "";
+    if (o.mode === "delivery" && isOpen(o)) { try { const cs = await getDoc(doc(db, "orderCodes", oid)); if (cs.exists()) otp = cs.data().code; } catch (e) {} }
+    const steps = FLOW[kind(o)].map(k => LABEL[k]), si = sidx(o), ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
+    app.innerHTML = `<div class="hero"><div class="hs">Order #${esc(oid.slice(0, 6).toUpperCase())}</div><h1>${esc(o.rname)}</h1><div class="hd">${esc(stepName(o))} · ₹${o.total}</div></div>
+    <div id="eta">${etaHTML(o)}</div>
+    ${o.redeem ? `<div class="banner">🎁 Free reward applied: ${esc(o.reward)}</div>` : ""}
+    ${otp ? `<div class="card" style="text-align:center"><div class="mu">Delivery OTP</div><div style="font-size:36px;font-weight:900;letter-spacing:10px;margin:4px 0">${esc(otp)}</div><div class="mu">Tell this OTP to the delivery partner only when you receive your order.</div></div>` : ""}
     ${sOf(o) === "cancelled" ? `<div class="card err">❌ This order was cancelled.</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= si ? "done" : ""}"><span class="dot">${i <= si ? "✓" : ""}</span><span style="font-weight:${i === si ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
-    ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
+    ${sOf(o) === "out_for_delivery" && o.mode === "delivery" ? `<div class="card"><b>📍 Live tracking</b><div id="map" style="height:260px;border-radius:12px;margin-top:8px"></div><div class="mu" id="gt">Waiting for the delivery partner location…</div></div>` : ""}
+    ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery partner)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
     <div class="card mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
-    ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a>` : ""}
-    ${["pending", "confirmed"].includes(sOf(o)) ? `<button id="cx">Cancel order</button>` : `<div class="mu">Cancel is available only before the kitchen starts preparing.</div>`}
+    ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a> ` : ""}
+    ${["pending", "confirmed"].includes(sOf(o)) ? `<button data-a="cx">Cancel order</button>` : `<div class="mu" style="margin-top:8px">Cancel is available only before the kitchen starts preparing.</div>`}
     <p><a href="?r=${esc(o.rid)}">‹ Back to menu</a></p><p class="mu">This page updates live.</p>`;
-    on("cx", () => { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", oid), { status: "cancelled" }); });
+    if (sOf(o) === "out_for_delivery" && o.mode === "delivery") showMap(o); else stopMap();
+    etaTimer = setInterval(() => { const e = $("eta"); if (e) e.innerHTML = etaHTML(o); }, 30000);
+    if (isFinal(o)) splash(o.mode === "delivery" ? "Thank you for ordering from" : "Thank you for visiting our restaurant", o.rname, "ty-" + oid);
   }, () => { app.textContent = "Cannot open this order. Login with the same Google account you used to order."; });
+}
+
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"; document.head.appendChild(l);
+    const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s);
+  });
+}
+function stopMap() {
+  if (unGps) { unGps(); unGps = null; }
+  try { if (map) map.remove(); } catch (e) {}
+  map = bm = dm = null;
+}
+async function showMap(o) {
+  const box = $("map"); if (!box) return;
+  try { await loadLeaflet(); } catch (e) { box.textContent = "Map could not load."; return; }
+  stopMap();
+  map = L.map(box).setView(o.loc ? [o.loc.lat, o.loc.lng] : [18.664, 77.888], 14);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  if (o.loc) dm = L.marker([o.loc.lat, o.loc.lng], { icon: L.divIcon({ html: "📍", className: "mk", iconSize: [30, 30] }) }).addTo(map);
+  unGps = onSnapshot(doc(db, "tracking", oid), s => {
+    if (!s.exists() || !map) return;
+    const d = s.data(), ll = [d.lat, d.lng];
+    if (!bm) bm = L.marker(ll, { icon: L.divIcon({ html: "🛵", className: "mk", iconSize: [34, 34] }) }).addTo(map); else bm.setLatLng(ll);
+    const pts = [ll]; if (dm) pts.push(dm.getLatLng());
+    map.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 16 });
+    const t = $("gt"); if (t && d.ts) t.textContent = "Last updated " + new Date(d.ts.seconds * 1000).toLocaleTimeString("en-IN");
+  }, () => {});
+}
+
+function etaHTML(o) {
+  const s = sOf(o);
+  if (s === "cancelled") return "";
+  if (isFinal(o)) return `<div class="card" style="text-align:center"><div style="font-size:36px">🙏</div><b>${o.mode === "delivery" ? "Thank you for ordering from" : "Thank you for visiting our restaurant,"} ${esc(o.rname)}!</b><div class="mu" style="margin-top:4px">We hope to see you again soon.</div></div>`;
+  if (s === "pending") return `<div class="banner">⏳ Waiting for the restaurant to accept.${o.estMin ? ` Usually ready in about ${o.estMin} min.` : ""}</div>`;
+  if (o.etaAt) {
+    const left = Math.round((o.etaAt - Date.now()) / 60000), t = new Date(o.etaAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+    return `<div class="banner">⏱ ${left > 0 ? `Estimated ${o.mode === "delivery" ? "delivery" : "ready"} by ${t} · about ${left} min` : "Taking a little longer than expected. Thank you for your patience."}</div>`;
+  }
+  return "";
 }

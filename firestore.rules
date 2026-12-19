@@ -7,6 +7,12 @@ service cloud.firestore {
     function rest(rid) {
       return get(/databases/$(database)/documents/restaurants/$(rid)).data;
     }
+    function ordOf(oid) {
+      return get(/databases/$(database)/documents/orders/$(oid)).data;
+    }
+    function codeOf(oid) {
+      return get(/databases/$(database)/documents/orderCodes/$(oid)).data.code;
+    }
     function isOwner(rid) {
       return request.auth != null && rest(rid).ownerUid == request.auth.uid;
     }
@@ -16,7 +22,7 @@ service cloud.firestore {
       allow update: if isAdmin() || (request.auth != null
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['name','desc','offers','wa','fee','free','loyalty','boys','boyUids','menu','blocked','mustChange']));
+             .hasOnly(['name','desc','offers','wa','fee','free','prep','dtime','loyalty','boys','boyUids','menu','blocked','mustChange']));
     }
     match /orders/{o} {
       allow create: if request.auth != null
@@ -32,17 +38,43 @@ service cloud.firestore {
                        || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid)
                        || isOwner(resource.data.rid);
       allow update: if (isOwner(resource.data.rid)
-                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid']))
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid','boyAck','etaAt','etaMin']))
                     || (request.auth != null
                         && resource.data.get('boyUid', '') == request.auth.uid
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-                        && request.resource.data.status in ['out_for_delivery','delivered'])
+                        && request.resource.data.status == 'out_for_delivery')
+                    || (request.auth != null
+                        && resource.data.get('boyUid', '') == request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','otpTry'])
+                        && request.resource.data.status == 'delivered'
+                        && request.resource.data.otpTry == codeOf(o))
+                    || (request.auth != null
+                        && resource.data.get('boyUid', '') == request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boyAck'])
+                        && request.resource.data.boyAck == true)
                     || (request.auth != null
                         && resource.data.uid == request.auth.uid
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
                         && request.resource.data.status == 'cancelled'
                         && resource.data.status in ['pending','confirmed',0,1]);
       allow delete: if isAdmin() || (isOwner(resource.data.rid) && resource.data.status in ['cancelled',-1]);
+    }
+    match /orderCodes/{oid} {
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.code.matches('^[0-9]{4}$');
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+    match /tracking/{oid} {
+      allow read: if request.auth != null
+                  && (ordOf(oid).uid == request.auth.uid
+                      || ordOf(oid).get('boyUid', '') == request.auth.uid
+                      || isOwner(ordOf(oid).rid)
+                      || isAdmin());
+      allow create, update: if request.auth != null
+                            && ordOf(oid).get('boyUid', '') == request.auth.uid
+                            && ordOf(oid).status == 'out_for_delivery';
+      allow delete: if request.auth != null && ordOf(oid).get('boyUid', '') == request.auth.uid;
     }
   }
 }

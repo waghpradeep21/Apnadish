@@ -2,16 +2,19 @@ import { db, auth, esc, LABEL, sOf, isFinal, isOpen, next, stepName, fee, isGoog
 import { firebaseConfig, ADMIN_EMAIL, USER_DOMAIN } from "./firebase-config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
+import { enableSound, ring, isOn, silence } from "./alarm.js";
 const app = document.getElementById("app"), $ = id => document.getElementById(id);
 const sauth = getAuth(initializeApp(firebaseConfig, "sec"));   // second auth, used only to create restaurant logins
 const toEmail = s => { s = s.trim().toLowerCase(); return s.includes("@") ? s : s + "@" + USER_DOMAIN; };
-const base = location.origin + location.pathname.replace("admin.html", "");
-let unsub = null, first = true, rid = null, R = null;
+const base = location.origin + location.pathname.replace(/[^/]*$/, "");
+let unsub = null, first = true, rid = null, R = null, ORD = [], OF = null;
+const ACT = { confirmed: "✅ Accept order", preparing: "👨‍🍳 Start preparing", out_for_delivery: "🛵 Out for delivery", delivered: "📦 Mark delivered", served: "🍽️ Mark served" };
 
 onAuthStateChanged(auth, u => {
   if (unsub) { unsub(); unsub = null; }
+  ring(false); syncTracking([]);
   if (!u || !u.email || isGoogle(u)) return login(u ? "Please login with your restaurant username and password." : "");
   u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ? superDash() : startRest(u);
 });
@@ -111,15 +114,18 @@ function dash() {
   const link = base + "?r=" + rid;
   app.innerHTML = `<div class="row"><h1>${esc(R.name)}</h1><button id="out">Logout</button></div>
   <div class="card mu">Customer link (WhatsApp / Instagram, opens Home delivery):<br><b style="word-break:break-all">${esc(link)}</b><br><br>Table QR link (opens Dine-in):<br><b style="word-break:break-all">${esc(link)}&amp;m=dinein</b></div>
+  <div id="snd"></div>
   <div class="card"><div id="mon"></div><button id="msb" style="margin-top:8px">Show this month's sales and fee</button><div id="msr" class="mu" style="margin-top:6px"></div></div>
-  <h3>Live orders</h3><div class="mu">Showing today and yesterday.</div><div id="orders" class="mu">No orders yet.</div>
+  <h3>Orders <span class="mu" style="font-weight:400">(today and yesterday)</span></h3><div class="tabs" id="otabs"></div><div id="orders"></div>
+  <h3>Table QR codes</h3><div class="card"><label>Number of tables</label><input id="qn" type="number" min="1" max="100" value="10">
+    <button class="big" id="qg">Generate QR codes</button><div class="mu" id="qm" style="margin-top:6px">One QR per table. Customers scan it and the table number fills in automatically.</div></div><div id="qrsheet"></div>
   <h3>Restaurant info</h3><div class="card">
     <label>Name</label><input id="rn" value="${esc(R.name)}">
     <label>Description (customers see this)</label><textarea id="rdesc">${esc(R.desc || "")}</textarea>
     <label>Offers (one per line)</label><textarea id="roff">${esc(R.offers.join("\n"))}</textarea>
     <label>Restaurant phone / WhatsApp (with 91)</label><input id="rwa" value="${esc(R.wa || "")}">
     <label>Delivery fee ₹</label><input id="rfee" type="number" value="${R.fee || 0}">
-    <label>Free delivery above ₹ (0 = never)</label><input id="rfree" type="number" value="${R.free || 0}"></div>
+    <label>Free delivery above ₹ (0 = never)</label><input id="rfree" type="number" value="${R.free || 0}"><label>Usual food ready time (minutes)</label><input id="rprep" type="number" value="${R.prep || 20}"><label>Delivery travel time (minutes)</label><input id="rdt" type="number" value="${R.dtime || 15}"></div>
   <h3>Loyalty offer</h3><div class="card">
     <label>Every how many visits is one free (e.g. 5 = 4 paid visits, 5th free; 0 = off)</label><input id="rev" type="number" value="${R.loyalty.every || 0}">
     <label>Reward (e.g. Free Gulab Jamun)</label><input id="rrw" value="${esc(R.loyalty.reward || "")}"></div>
@@ -136,17 +142,17 @@ function dash() {
       $("msr").innerHTML = `This month: <b>₹${sales}</b> · Platform fee: <b>₹${fee(sales, R.flat)}</b> (${sales > 10000 ? "10% of sales" : "monthly plan"})`;
     } catch (e) { $("msr").textContent = "Could not load."; }
   };
-  drawBoys(); drawMenu();
+  drawBoys(); drawMenu(); $("qg").onclick = genQR;
   $("addb").onclick = () => { readBoys(); R.boys.push({ n: "", ph: "" }); drawBoys(); };
   $("add").onclick = () => { readMenu(); R.menu.push({ n: "New item", p: 100, d: "", v: true }); drawMenu(); };
   $("save").onclick = async () => {
     readMenu(); readBoys();
     R.name = $("rn").value; R.desc = $("rdesc").value; R.offers = $("roff").value.split("\n").map(s => s.trim()).filter(Boolean);
-    R.wa = $("rwa").value; R.fee = +$("rfee").value || 0; R.free = +$("rfree").value || 0;
+    R.wa = $("rwa").value; R.fee = +$("rfee").value || 0; R.free = +$("rfree").value || 0; R.prep = Math.max(1, +$("rprep").value || 20); R.dtime = Math.max(0, +$("rdt").value || 15);
     R.loyalty = { every: Math.max(0, Math.floor(+$("rev").value || 0)), reward: $("rrw").value.trim() };
     R.boys = R.boys.filter(b => b.n.trim() && b.ph.trim()); R.boyUids = R.boys.map(b => b.uid).filter(Boolean);
     try {
-      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, loyalty: R.loyalty, boys: R.boys, boyUids: R.boyUids, menu: R.menu });
+      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, prep: R.prep, dtime: R.dtime, loyalty: R.loyalty, boys: R.boys, boyUids: R.boyUids, menu: R.menu });
       $("sm").textContent = "Saved ✓"; drawBoys();
     } catch (e) { $("sm").textContent = "Could not save. Check login and rules."; }
   };
@@ -155,31 +161,52 @@ function dash() {
     if (!first && s.docChanges().some(c => c.type === "added")) beep();
     first = false;
     const list = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 9e12) - (a.createdAt?.seconds || 9e12));
-    const sales = list.filter(o => isFinal(o) && o.day === dayStr()).reduce((x, o) => x + o.total, 0);
-    $("mon").innerHTML = `<b>Today</b><div>Completed sales: <b>₹${sales}</b></div>`;
-    $("orders").innerHTML = list.length ? list.map(card).join("") : "No orders yet.";
-    document.querySelectorAll("[data-adv]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.adv), { status: b.dataset.next }));
-    document.querySelectorAll("[data-rej]").forEach(b => b.onclick = () => { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", b.dataset.rej), { status: "cancelled" }); });
-    document.querySelectorAll("[data-odel]").forEach(b => b.onclick = () => { if (confirm("Delete this cancelled order permanently?")) deleteDoc(doc(db, "orders", b.dataset.odel)); });
-    document.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { updateDoc(doc(db, "restaurants", rid), { blocked: arrayUnion(b.dataset.blk) }); b.textContent = "Blocked"; });
-    document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = () => {
-      const b = sel.value === "" ? null : R.boys[+sel.value]; updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null });
-    });
+    ORD = list; showOrders();
+  });
+}
+function showOrders() {
+  const g = o => { const s = sOf(o); return s === "pending" ? "new" : (s === "cancelled" || isFinal(o)) ? "done" : "act"; };
+  const cnt = { new: 0, act: 0, done: 0 }; ORD.forEach(o => cnt[g(o)]++);
+  if (OF === null) OF = cnt.new ? "new" : cnt.act ? "act" : "new";
+  alarm(cnt.new, "new order(s)");
+  const sales = ORD.filter(o => isFinal(o) && o.day === dayStr()).reduce((x, o) => x + o.total, 0);
+  $("mon").innerHTML = `<div class="stats"><div class="stat"><b>${cnt.new}</b><span>New</span></div><div class="stat"><b>${cnt.act}</b><span>Active</span></div><div class="stat"><b>₹${sales}</b><span>Today's sales</span></div></div>`;
+  $("otabs").innerHTML = [["new", "🔔 New"], ["act", "🍳 Active"], ["done", "✅ Done"]].map(([k, l]) => `<button class="${OF === k ? "on" : ""}" data-of="${k}">${l} (${cnt[k]})</button>`).join("");
+  let list = ORD.filter(o => g(o) === OF); if (OF !== "done") list = list.slice().reverse();
+  $("orders").innerHTML = list.length ? list.map(card).join("") : `<div class="card mu">No ${OF === "new" ? "new" : OF === "act" ? "active" : "completed"} orders.</div>`;
+  document.querySelectorAll("[data-of]").forEach(b => b.onclick = () => { OF = b.dataset.of; showOrders(); });
+  document.querySelectorAll("[data-adv]").forEach(b => b.onclick = () => {
+    const id = b.dataset.adv, data = { status: b.dataset.next };
+    if (b.dataset.next === "confirmed") {
+      const o = ORD.find(x => x.id === id), el = $("eta-" + id), m = (el ? +el.value : (R.prep || 20)) + (o && o.mode === "delivery" ? (R.dtime || 15) : 0);
+      data.etaMin = m; data.etaAt = Date.now() + m * 60000;
+    }
+    updateDoc(doc(db, "orders", id), data);
+  });
+  document.querySelectorAll("[data-rej]").forEach(b => b.onclick = () => { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", b.dataset.rej), { status: "cancelled" }); });
+  document.querySelectorAll("[data-odel]").forEach(b => b.onclick = () => { if (confirm("Delete this cancelled order permanently?")) deleteDoc(doc(db, "orders", b.dataset.odel)); });
+  document.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { updateDoc(doc(db, "restaurants", rid), { blocked: arrayUnion(b.dataset.blk) }); b.textContent = "Blocked"; });
+  document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = () => {
+    const b = sel.value === "" ? null : R.boys[+sel.value]; updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null, boyAck: false });
   });
 }
 function card(o) {
   const s = sOf(o), nx = next(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10), open = isOpen(o);
+  const t = o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
   const sel = o.mode === "delivery" && open && R.boys.length
     ? `<select data-boy="${o.id}"><option value="">Assign delivery boy</option>${R.boys.map((b, i) => `<option value="${i}" ${o.boy && o.boy.ph === b.ph ? "selected" : ""}>${esc(b.n)}</option>`).join("")}</select>` : (o.boy ? `<div class="mu">🛵 ${esc(o.boy.n)}</div>` : "");
-  return `<div class="card"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()} · ${o.mode === "delivery" ? "🛵 Delivery" : "Table " + esc(o.table)}</b><span class="mu">${stepName(o)}</span></div>
-  <div class="mu">👤 ${esc(o.cname || o.name || "")}</div>
-  <div style="margin:6px 0">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
-  ${o.redeem ? `<div><b>🎁 FREE REWARD: ${esc(o.reward)}</b></div>` : ""}
-  ${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)} · ${esc(o.addr)}</div>` : ""}
-  ${sel}
-  <div class="row" style="margin-top:8px"><b>₹${o.total} · ${esc(o.pay)}</b><span>${ph ? `<a class="btn" href="tel:+91${ph}">📞</a> ` : ""}${nx ? `<button data-adv="${o.id}" data-next="${nx}">→ ${LABEL[nx]}</button>` : (s === "cancelled" ? "❌" : "✓")}</span></div>
-  ${["pending", "confirmed", "preparing"].includes(s) ? `<div class="row" style="margin-top:6px"><button data-rej="${o.id}">Cancel order</button>${s === "pending" ? `<button data-blk="${esc(o.uid)}">Block customer</button>` : ""}</div>` : ""}
-  ${s === "cancelled" ? `<div style="margin-top:6px"><button data-odel="${o.id}">Delete</button></div>` : ""}</div>`;
+  return `<div class="card oc s-${s}"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()}</b><span class="pill p-${s}">${stepName(o)}</span></div>
+  <div class="row mu" style="margin-top:4px"><span>${o.mode === "delivery" ? "🛵 Delivery" : "🍽️ Table " + esc(o.table)} · ${t}</span><span>${esc(o.pay)}</span></div>
+  <div class="items">${o.items.map(x => `<div class="row"><span>${x.q} × ${esc(x.n)}</span><span class="mu">₹${x.p * x.q}</span></div>`).join("")}</div>
+  ${o.redeem ? `<div class="banner">🎁 FREE REWARD: ${esc(o.reward)}</div>` : ""}
+  <div class="row"><span>👤 <b>${esc(o.cname || o.name || "")}</b>${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.addr)}</div>` : `<div class="mu">📱 ${esc(o.phone)}</div>`}</span>${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}</div>
+  <div style="margin-top:8px">${sel}</div>
+  ${s === "pending" ? `<div class="row" style="margin-top:8px"><span class="mu">⏱ Food ready in</span><select id="eta-${o.id}" style="width:auto;margin:0">${[...new Set([10, 15, 20, 25, 30, 40, 45, 60, R.prep || 20])].sort((x, y) => x - y).map(m => `<option value="${m}" ${m === (R.prep || 20) ? "selected" : ""}>${m} min</option>`).join("")}</select></div>` : ""}
+  ${o.boy && open ? `<div class="mu">${o.boyAck ? "✅ Accepted by " + esc(o.boy.n) : "⏳ Waiting for " + esc(o.boy.n) + " to accept"}</div>` : ""}
+  ${o.loc ? `<a class="btn" style="margin-top:6px" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${o.loc.lat},${o.loc.lng}">📍 Customer location</a>` : ""}
+  <div class="row tot" style="margin-top:8px"><b>₹${o.total}</b>${nx ? `<button class="act" data-adv="${o.id}" data-next="${nx}">${ACT[nx]}</button>` : (s === "cancelled" ? `<span class="mu">Cancelled</span>` : `<span class="mu">Completed ✓</span>`)}</div>
+  ${["pending", "confirmed", "preparing"].includes(s) ? `<div class="row" style="margin-top:8px"><button data-rej="${o.id}">Cancel order</button>${s === "pending" ? `<button data-blk="${esc(o.uid)}">Block customer</button>` : ""}</div>` : ""}
+  ${s === "cancelled" ? `<div style="margin-top:8px"><button data-odel="${o.id}">Delete</button></div>` : ""}</div>`;
 }
 function drawMenu() {
   $("menu").innerHTML = R.menu.map((m, i) => `<div class="card row"><input class="mn" value="${esc(m.n)}" style="flex:1;margin:0"><select class="mv" style="width:96px;margin:0"><option value="1" ${m.v === false ? "" : "selected"}>🟢 Veg</option><option value="0" ${m.v === false ? "selected" : ""}>🔴 Non-veg</option></select><input class="mp" type="number" value="${m.p}" style="width:76px;margin:0"><button data-del="${i}">×</button></div>`).join("");
@@ -210,28 +237,92 @@ function readBoys() {
   const n = [...document.querySelectorAll(".bn")], p = [...document.querySelectorAll(".bp")];
   R.boys = R.boys.map((b, i) => n[i] ? { ...b, n: n[i].value, ph: p[i].value } : b);
 }
+/* ---------------- Sound + live location helpers ---------------- */
+function sndUI(n, what) {
+  const el = $("snd"); if (!el) return;
+  const red = "background:rgba(224,49,49,.15);color:#e03131";
+  if (!isOn()) {
+    el.innerHTML = `<button class="big" id="sndon" style="margin-bottom:10px">🔔 Tap to turn ON order sound</button>${n ? `<div class="banner" style="${red}">${n} ${what} waiting. Sound is OFF!</div>` : ""}`;
+    $("sndon").onclick = async () => { if (await enableSound()) ring(n > 0); sndUI(n, what); };
+    return;
+  }
+  el.innerHTML = n ? `<div class="banner" style="${red}">🔔 ${n} ${what} waiting! <button id="sndmute" style="margin-left:6px">Silence 1 min</button></div>` : `<div class="banner">🔔 Sound ON · screen stays awake</div>`;
+  const m = $("sndmute"); if (m) m.onclick = () => silence(60000);
+}
+function alarm(n, what) { ring(n > 0); sndUI(n, what); }
+let watchId = null, lastW = { t: 0, lat: 0, lng: 0 }, trackIds = [];
+const dist = (a, b, c, d) => { const p = Math.PI / 180, x = (c - a) * p, y = (d - b) * p * Math.cos(a * p); return Math.sqrt(x * x + y * y) * 6371000; };
+function syncTracking(ids) {
+  trackIds = ids;
+  if (ids.length && watchId === null && navigator.geolocation) {
+    watchId = navigator.geolocation.watchPosition(onPos, () => { const g = $("gps"); if (g) g.textContent = "⚠️ Please allow location access so the customer can track you."; }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  }
+  if (!ids.length && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; const g = $("gps"); if (g) g.textContent = ""; }
+}
+function onPos(p) {
+  const la = p.coords.latitude, lo = p.coords.longitude, now = Date.now(), dt = now - lastW.t;
+  if (dt < 15000) return;
+  if (dt < 30000 && dist(lastW.lat, lastW.lng, la, lo) < 30) return;   // standing still: update every 30s, moving: every 15s
+  lastW = { t: now, lat: la, lng: lo };
+  trackIds.forEach(id => setDoc(doc(db, "tracking", id), { lat: la, lng: lo, ts: serverTimestamp(), boyUid: auth.currentUser ? auth.currentUser.uid : "" }).catch(() => {}));
+  const g = $("gps"); if (g) g.textContent = "📡 Sharing live location · " + new Date().toLocaleTimeString("en-IN");
+}
 /* ---------------- Delivery boy ---------------- */
+function boyCard(o) {
+  const st = sOf(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10);
+  const nav = o.loc ? `https://www.google.com/maps/dir/?api=1&destination=${o.loc.lat},${o.loc.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addr || "")}`;
+  return `<div class="card oc s-${st}"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()} · ₹${o.total}</b><span class="pill p-${st}">${stepName(o)}</span></div>
+  <div class="items">${o.items.map(x => `<div class="row"><span>${x.q} × ${esc(x.n)}</span></div>`).join("")}</div>
+  <div>👤 <b>${esc(o.name)}</b></div><div class="mu">📍 ${esc(o.addr)}${o.loc ? " (pinned location)" : ""}</div>
+  <div class="row" style="margin:8px 0">${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}<a class="btn" target="_blank" rel="noopener" href="${nav}">🗺 Navigate</a></div>
+  <div><b>${o.pay === "Cash" ? "Collect ₹" + o.total + " cash" : "Payment: " + esc(o.pay)}</b></div>
+  ${!o.boyAck ? `<button class="big" style="margin-top:8px" data-ack="${o.id}">✅ Accept delivery</button>`
+    : st === "pending" ? `<div class="mu" style="margin-top:8px">Waiting for the kitchen to accept.</div>`
+    : st === "out_for_delivery" ? `<input id="otp-${o.id}" type="tel" inputmode="numeric" maxlength="4" placeholder="Customer's 4-digit OTP" style="margin-top:8px"><button class="big" data-dv="${o.id}">📦 Verify OTP and deliver</button><div class="err" id="oe-${o.id}"></div>`
+    : `<button class="big" style="margin-top:8px" data-bs="${o.id}" data-to="out_for_delivery">🛵 Start delivery</button>`}</div>`;
+}
 function boyDash(u, rest) {
   app.innerHTML = `<div class="row"><h1>🛵 ${esc(rest.name)}</h1><button id="out">Logout</button></div>
+  <div id="snd"></div><div class="mu" id="gps" style="margin-bottom:8px"></div>
   <div id="bo" class="mu">No active deliveries.</div><h3>Change password</h3><div class="card">${pwHTML("b")}</div>`;
   $("out").onclick = () => signOut(auth); $("bgo").onclick = () => changePw("b");
-  let f = true;
   unsub = onSnapshot(query(collection(db, "orders"), where("boyUid", "==", u.uid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
-    if (!f && s.docChanges().some(c => c.type === "added")) beep();
-    f = false;
-    const list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(isOpen).sort((a, b) => (a.createdAt?.seconds || 9e12) - (b.createdAt?.seconds || 9e12));
-    $("bo").innerHTML = list.length ? list.map(o => {
-      const st = sOf(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10);
-      return `<div class="card"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()} · ₹${o.total}</b><span class="mu">${stepName(o)}</span></div>
-      <div style="margin:6px 0">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
-      <div>👤 ${esc(o.name)}</div><div class="mu">📍 ${esc(o.addr)}</div>
-      <div class="row" style="margin:8px 0">${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}<a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addr || "")}">🗺 Map</a></div>
-      <div><b>${o.pay === "Cash" ? "Collect ₹" + o.total + " cash" : "Payment: " + esc(o.pay)}</b></div>
-      ${st === "pending" ? `<div class="mu">Waiting for the kitchen to accept.</div>` : st === "out_for_delivery"
-        ? `<button class="big" style="margin-top:8px" data-bs="${o.id}" data-to="delivered">Mark delivered</button>`
-        : `<button class="big" style="margin-top:8px" data-bs="${o.id}" data-to="out_for_delivery">Start delivery</button>`}</div>`;
-    }).join("") : "No active deliveries.";
-    document.querySelectorAll("[data-bs]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.bs), { status: b.dataset.to }));
+    const list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(isOpen).sort((x, y) => (x.createdAt?.seconds || 9e12) - (y.createdAt?.seconds || 9e12));
+    $("bo").innerHTML = list.length ? list.map(boyCard).join("") : "No active deliveries.";
+    document.querySelectorAll("[data-ack]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.ack), { boyAck: true }));
+    document.querySelectorAll("[data-dv]").forEach(b => b.onclick = async () => {
+      const id = b.dataset.dv, v = ($("otp-" + id).value || "").trim(), er = $("oe-" + id);
+      if (!/^\d{4}$/.test(v)) { er.textContent = "Enter the 4-digit OTP from the customer."; return; }
+      b.disabled = true; er.textContent = "";
+      try { await updateDoc(doc(db, "orders", id), { status: "delivered", otpTry: v }); deleteDoc(doc(db, "tracking", id)).catch(() => {}); }
+      catch (e) { er.textContent = "Wrong OTP. Ask the customer again."; b.disabled = false; }
+    });
+    document.querySelectorAll("[data-bs]").forEach(b => b.onclick = async () => {
+      await updateDoc(doc(db, "orders", b.dataset.bs), { status: b.dataset.to });
+      if (b.dataset.to === "delivered") deleteDoc(doc(db, "tracking", b.dataset.bs)).catch(() => {});
+    });
+    alarm(list.filter(o => !o.boyAck).length, "delivery request(s)");
+    syncTracking(list.filter(o => sOf(o) === "out_for_delivery").map(o => o.id));
   }, () => {});
 }
-function beep() { try { const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.frequency.value = 880; o.start(); o.stop(a.currentTime + 0.4); } catch (e) {} }
+function beep() {}
+
+/* ---------------- Table QR codes ---------------- */
+function loadQR() {
+  if (window.QRCode) return Promise.resolve();
+  return new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+}
+async function genQR() {
+  const n = Math.max(1, Math.min(100, Math.floor(+$("qn").value || 0)));
+  $("qm").textContent = "Generating…";
+  try { await loadQR(); } catch (e) { $("qm").textContent = "Could not load the QR library. Check your internet."; return; }
+  $("qrsheet").innerHTML = `<div class="row noprint" style="margin:10px 0"><b>${n} QR codes</b><button id="qp">🖨 Print / Save as PDF</button></div><div class="qgrid" id="qgrid"></div>`;
+  for (let t = 1; t <= n; t++) {
+    const cell = document.createElement("div"); cell.className = "qrc";
+    cell.innerHTML = `<div class="qn">${esc(R.name)}</div><div class="qb"></div><div class="qt">Table ${t}</div><div class="qs">Scan to order</div>`;
+    $("qgrid").appendChild(cell);
+    new QRCode(cell.querySelector(".qb"), { text: base + "?r=" + rid + "&m=dinein&t=" + t, width: 170, height: 170, correctLevel: QRCode.CorrectLevel.M });
+  }
+  $("qp").onclick = () => window.print();
+  $("qm").textContent = "Ready. Tap Print, then choose Save as PDF or print directly.";
+}
