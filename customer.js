@@ -114,7 +114,7 @@ function sheetHTML(c, L) {
     <span class="stp" style="min-width:80px"><button data-d="-1" data-i="${i}">−</button><span>${cart[i]}</span><button data-d="1" data-i="${i}">+</button></span><b>₹${m.p * cart[i]}</b></div>`).join("")}</div>
   ${T ? "" : `<div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-a="mode" data-m="dinein">🍽️ Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-a="mode" data-m="delivery">🛵 Home delivery</button></div>`}
   <div class="card">${mode === "delivery"
-    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Use my current location"}</button><div class="mu" style="margin-bottom:8px">${F.locErr ? "Could not get location. Allow location access and try again." : "Helps the delivery partner find you (optional)."}</div>`
+    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Use my current location"}</button><div class="mu" style="margin-bottom:8px">${geoMsg()}</div>`
     : `${T ? `<div class="row" style="margin-bottom:8px"><b>🍽️ Table ${esc(T)}</b><span class="mu">set from the QR code</span></div>` : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}<input id="phone" type="tel" placeholder="Your mobile number" value="${esc(F.phone)}">`}
     <label>Payment</label><select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
   ${L && L.avail ? `<div class="card"><label style="font-size:14px;color:var(--tx)"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto;margin:0 8px 0 0"> 🎁 Claim free reward: ${esc(L.reward)}</label></div>` : ""}
@@ -154,7 +154,7 @@ app.addEventListener("click", e => {
   else if (a === "opencart") { cartOpen = true; draw(); }
   else if (a === "closecart") { keep(); cartOpen = false; draw(); }
   else if (a === "mode") { keep(); mode = t.dataset.m; draw(); }
-  else if (a === "loc") { keep(); F.locErr = false; navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { F.lat = p.coords.latitude; F.lng = p.coords.longitude; draw(); }, () => { F.locErr = true; draw(); }, { enableHighAccuracy: true, timeout: 15000 }) : (F.locErr = true, draw()); }
+  else if (a === "loc") { keep(); F.locErr = false; navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { F.lat = p.coords.latitude; F.lng = p.coords.longitude; F.latT = Date.now(); draw(); }, () => { F.locErr = true; draw(); }, { enableHighAccuracy: true, timeout: 15000 }) : (F.locErr = true, draw()); }
   else if (a === "place") place();
   else if (a === "cx") { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", oid), { status: "cancelled" }); }
 });
@@ -168,6 +168,15 @@ async function place() {
   if (mode === "dinein" && !(F.table || "").trim()) { err.textContent = "Please enter your table number."; return; }
   if (mode === "dinein" && (F.phone || "").replace(/\D/g, "").length < 10) { err.textContent = "Please enter your 10-digit mobile number."; return; }
   if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
+  let orderLoc = mode === "delivery" && F.lat ? { lat: F.lat, lng: F.lng } : null;
+  const need = R.lat != null ? (mode === "delivery" ? (R.radius || 0) : (R.dineKm || 0)) : 0;
+  if (need > 0) {
+    err.textContent = "Checking your location…";
+    try { orderLoc = await getLoc(); } catch (e) { err.textContent = "Please allow location access. We check that you are inside our service area."; return; }
+    const d = km(R.lat, R.lng, orderLoc.lat, orderLoc.lng);
+    if (d > need) { err.textContent = mode === "delivery" ? `Sorry, you are ${d.toFixed(1)} km away. We deliver only within ${need} km.` : `Dine-in orders can be placed only from inside the restaurant (you are ${d.toFixed(1)} km away).`; return; }
+    err.textContent = "";
+  }
   const items = R.menu.map((m, i) => ({ n: m.n, p: m.p, q: cart[i] || 0 })).filter(x => x.q);
   const useReward = !!(redeem && L && L.avail);
   const btn = document.querySelector('[data-a="place"]'); btn.disabled = true; btn.textContent = "Sending…";
@@ -177,7 +186,7 @@ async function place() {
     bt.set(ref, {
       uid: user.uid, cname: user.displayName || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
       name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
-      estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: mode === "delivery" && F.lat ? { lat: F.lat, lng: F.lng } : null, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
+      upi: R.upi || "", paid: false, estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: orderLoc, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
     if (mode === "delivery") bt.set(doc(db, "orderCodes", ref.id), { uid: user.uid, code });   // delivery OTP, readable only by this customer
     await bt.commit(); const d = ref;
     cart = {}; SV("cart-" + rid, {}); redeem = false; F.lat = F.lng = undefined; document.body.style.overflow = "";
@@ -198,6 +207,7 @@ function track() {
     const steps = FLOW[kind(o)].map(k => LABEL[k]), si = sidx(o), ph = String(o.rphone || "").replace(/\D/g, ""), bp = o.boy ? String(o.boy.ph || "").replace(/\D/g, "").slice(-10) : "";
     app.innerHTML = `<div class="hero"><div class="hs">Order #${esc(oid.slice(0, 6).toUpperCase())}</div><h1>${esc(o.rname)}</h1><div class="hd">${esc(stepName(o))} · ₹${o.total}</div></div>
     <div id="eta">${etaHTML(o)}</div>
+    ${payHTML(o)}
     ${o.redeem ? `<div class="banner">🎁 Free reward applied: ${esc(o.reward)}</div>` : ""}
     ${otp ? `<div class="card" style="text-align:center"><div class="mu">Delivery OTP</div><div style="font-size:36px;font-weight:900;letter-spacing:10px;margin:4px 0">${esc(otp)}</div><div class="mu">Tell this OTP to the delivery partner only when you receive your order.</div></div>` : ""}
     ${sOf(o) === "cancelled" ? `<div class="card err">❌ This order was cancelled.</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= si ? "done" : ""}"><span class="dot">${i <= si ? "✓" : ""}</span><span style="font-weight:${i === si ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
@@ -252,4 +262,28 @@ function etaHTML(o) {
     return `<div class="banner">⏱ ${left > 0 ? `Estimated ${o.mode === "delivery" ? "delivery" : "ready"} by ${t} · about ${left} min` : "Taking a little longer than expected. Thank you for your patience."}</div>`;
   }
   return "";
+}
+
+const km = (a, b, c2, d) => { const p = Math.PI / 180, x = Math.sin((c2 - a) * p / 2) ** 2 + Math.cos(a * p) * Math.cos(c2 * p) * Math.sin((d - b) * p / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); };
+function getLoc() {
+  if (F.lat && F.latT && Date.now() - F.latT < 300000) return Promise.resolve({ lat: F.lat, lng: F.lng });
+  return new Promise((res, rej) => navigator.geolocation
+    ? navigator.geolocation.getCurrentPosition(p => { F.lat = p.coords.latitude; F.lng = p.coords.longitude; F.latT = Date.now(); res({ lat: F.lat, lng: F.lng }); }, rej, { enableHighAccuracy: true, timeout: 15000 })
+    : rej(new Error("no geolocation")));
+}
+function geoMsg() {
+  if (F.locErr) return "Could not get location. Allow location access and try again.";
+  const lim = R.lat != null && R.radius > 0 ? R.radius : 0;
+  if (!lim) return "Helps the delivery partner find you (optional).";
+  if (!F.lat) return `We deliver within ${lim} km. Tap the button so we can check your location.`;
+  const d = km(R.lat, R.lng, F.lat, F.lng);
+  return d <= lim ? `✅ You are ${d.toFixed(1)} km away. Delivery is available.` : `❌ You are ${d.toFixed(1)} km away. We deliver only within ${lim} km.`;
+}
+
+function payHTML(o) {
+  if (o.pay !== "UPI" || sOf(o) === "cancelled") return "";
+  if (o.paid) return `<div class="banner">✅ Payment received. Thank you!</div>`;
+  if (!o.upi) return `<div class="card mu">💳 Pay by UPI at the restaurant. The restaurant will confirm your payment.</div>`;
+  const url = `upi://pay?pa=${encodeURIComponent(o.upi)}&pn=${encodeURIComponent(o.rname)}&am=${Number(o.total).toFixed(2)}&cu=INR&tn=${encodeURIComponent("Order " + oid.slice(0, 6).toUpperCase())}`;
+  return `<div class="card"><b>💳 Pay ₹${o.total} by UPI</b><div class="mu" style="margin:4px 0 8px">Paid directly to ${esc(o.rname)}. UPI ID: <b>${esc(o.upi)}</b></div><a class="btn big" href="${esc(url)}">Pay ₹${o.total} with UPI app</a><div class="mu" style="margin-top:6px">After you pay, the restaurant confirms it here. If the button does not open an app, pay to the UPI ID above.</div></div>`;
 }

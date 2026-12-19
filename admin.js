@@ -125,7 +125,12 @@ function dash() {
     <label>Offers (one per line)</label><textarea id="roff">${esc(R.offers.join("\n"))}</textarea>
     <label>Restaurant phone / WhatsApp (with 91)</label><input id="rwa" value="${esc(R.wa || "")}">
     <label>Delivery fee ₹</label><input id="rfee" type="number" value="${R.fee || 0}">
-    <label>Free delivery above ₹ (0 = never)</label><input id="rfree" type="number" value="${R.free || 0}"><label>Usual food ready time (minutes)</label><input id="rprep" type="number" value="${R.prep || 20}"><label>Delivery travel time (minutes)</label><input id="rdt" type="number" value="${R.dtime || 15}"></div>
+    <label>Free delivery above ₹ (0 = never)</label><input id="rfree" type="number" value="${R.free || 0}"><label>Usual food ready time (minutes)</label><input id="rprep" type="number" value="${R.prep || 20}"><label>Delivery travel time (minutes)</label><input id="rdt" type="number" value="${R.dtime || 15}">
+    <label>UPI ID for payments (e.g. name@okbank)</label><input id="rupi" value="${esc(R.upi || "")}" autocapitalize="none">
+    <label>Home delivery area limit (km, 0 = no limit)</label><input id="rrad" type="number" step="0.5" value="${R.radius || 0}">
+    <label>Dine-in allowed within (meters, 0 = no check)</label><input id="rdine" type="number" value="${Math.round((R.dineKm || 0) * 1000)}">
+    <button id="setloc" style="width:100%">📍 Set restaurant location (stand inside the restaurant)</button>
+    <div class="mu" id="locs" style="margin-top:6px">${R.lat != null ? "Location set ✓" : "Location not set. The distance limits work only after you set it."}</div></div>
   <h3>Loyalty offer</h3><div class="card">
     <label>Every how many visits is one free (e.g. 5 = 4 paid visits, 5th free; 0 = off)</label><input id="rev" type="number" value="${R.loyalty.every || 0}">
     <label>Reward (e.g. Free Gulab Jamun)</label><input id="rrw" value="${esc(R.loyalty.reward || "")}"></div>
@@ -143,16 +148,23 @@ function dash() {
     } catch (e) { $("msr").textContent = "Could not load."; }
   };
   drawBoys(); drawMenu(); $("qg").onclick = genQR;
+  $("setloc").onclick = () => {
+    $("locs").textContent = "Getting location…";
+    navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => {
+      R.lat = p.coords.latitude; R.lng = p.coords.longitude; R.cosLat = Math.cos(R.lat * Math.PI / 180);
+      $("locs").textContent = "Location captured ✓ (accuracy about " + Math.round(p.coords.accuracy) + " m). Tap Save all to keep it.";
+    }, () => { $("locs").textContent = "Could not get location. Allow location access and try again."; }, { enableHighAccuracy: true, timeout: 20000 }) : ($("locs").textContent = "Location is not supported on this device.");
+  };
   $("addb").onclick = () => { readBoys(); R.boys.push({ n: "", ph: "" }); drawBoys(); };
   $("add").onclick = () => { readMenu(); R.menu.push({ n: "New item", p: 100, d: "", v: true }); drawMenu(); };
   $("save").onclick = async () => {
     readMenu(); readBoys();
     R.name = $("rn").value; R.desc = $("rdesc").value; R.offers = $("roff").value.split("\n").map(s => s.trim()).filter(Boolean);
-    R.wa = $("rwa").value; R.fee = +$("rfee").value || 0; R.free = +$("rfree").value || 0; R.prep = Math.max(1, +$("rprep").value || 20); R.dtime = Math.max(0, +$("rdt").value || 15);
+    R.wa = $("rwa").value; R.fee = +$("rfee").value || 0; R.free = +$("rfree").value || 0; R.prep = Math.max(1, +$("rprep").value || 20); R.dtime = Math.max(0, +$("rdt").value || 15); R.upi = /^[\w.\-]{2,}@[\w]{2,}$/.test($("rupi").value.trim()) ? $("rupi").value.trim() : ""; R.radius = Math.max(0, +$("rrad").value || 0); R.dineKm = Math.max(0, (+$("rdine").value || 0) / 1000);
     R.loyalty = { every: Math.max(0, Math.floor(+$("rev").value || 0)), reward: $("rrw").value.trim() };
     R.boys = R.boys.filter(b => b.n.trim() && b.ph.trim()); R.boyUids = R.boys.map(b => b.uid).filter(Boolean);
     try {
-      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, prep: R.prep, dtime: R.dtime, loyalty: R.loyalty, boys: R.boys, boyUids: R.boyUids, menu: R.menu });
+      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, prep: R.prep, dtime: R.dtime, upi: R.upi, radius: R.radius, dineKm: R.dineKm, lat: R.lat ?? null, lng: R.lng ?? null, cosLat: R.cosLat ?? null, loyalty: R.loyalty, boys: R.boys, boyUids: R.boyUids, menu: R.menu });
       $("sm").textContent = "Saved ✓"; drawBoys();
     } catch (e) { $("sm").textContent = "Could not save. Check login and rules."; }
   };
@@ -184,6 +196,7 @@ function showOrders() {
     updateDoc(doc(db, "orders", id), data);
   });
   document.querySelectorAll("[data-rej]").forEach(b => b.onclick = () => { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", b.dataset.rej), { status: "cancelled" }); });
+  document.querySelectorAll("[data-paid]").forEach(b => b.onclick = () => { b.disabled = true; updateDoc(doc(db, "orders", b.dataset.paid), { paid: true }); });
   document.querySelectorAll("[data-odel]").forEach(b => b.onclick = () => { if (confirm("Delete this cancelled order permanently?")) deleteDoc(doc(db, "orders", b.dataset.odel)); });
   document.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { updateDoc(doc(db, "restaurants", rid), { blocked: arrayUnion(b.dataset.blk) }); b.textContent = "Blocked"; });
   document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = () => {
@@ -196,15 +209,16 @@ function card(o) {
   const sel = o.mode === "delivery" && open && R.boys.length
     ? `<select data-boy="${o.id}"><option value="">Assign delivery boy</option>${R.boys.map((b, i) => `<option value="${i}" ${o.boy && o.boy.ph === b.ph ? "selected" : ""}>${esc(b.n)}</option>`).join("")}</select>` : (o.boy ? `<div class="mu">🛵 ${esc(o.boy.n)}</div>` : "");
   return `<div class="card oc s-${s}"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()}</b><span class="pill p-${s}">${stepName(o)}</span></div>
-  <div class="row mu" style="margin-top:4px"><span>${o.mode === "delivery" ? "🛵 Delivery" : "🍽️ Table " + esc(o.table)} · ${t}</span><span>${esc(o.pay)}</span></div>
+  <div class="row mu" style="margin-top:4px"><span>${o.mode === "delivery" ? "🛵 Delivery" : "🍽️ Table " + esc(o.table)} · ${t}</span><span>${o.pay === "UPI" ? (o.paid ? "✅ UPI paid" : "💳 UPI not paid") : "💵 Cash"}</span></div>
   <div class="items">${o.items.map(x => `<div class="row"><span>${x.q} × ${esc(x.n)}</span><span class="mu">₹${x.p * x.q}</span></div>`).join("")}</div>
   ${o.redeem ? `<div class="banner">🎁 FREE REWARD: ${esc(o.reward)}</div>` : ""}
   <div class="row"><span>👤 <b>${esc(o.cname || o.name || "")}</b>${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.addr)}</div>` : `<div class="mu">📱 ${esc(o.phone)}</div>`}</span>${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}</div>
   <div style="margin-top:8px">${sel}</div>
   ${s === "pending" ? `<div class="row" style="margin-top:8px"><span class="mu">⏱ Food ready in</span><select id="eta-${o.id}" style="width:auto;margin:0">${[...new Set([10, 15, 20, 25, 30, 40, 45, 60, R.prep || 20])].sort((x, y) => x - y).map(m => `<option value="${m}" ${m === (R.prep || 20) ? "selected" : ""}>${m} min</option>`).join("")}</select></div>` : ""}
   ${o.boy && open ? `<div class="mu">${o.boyAck ? "✅ Accepted by " + esc(o.boy.n) : "⏳ Waiting for " + esc(o.boy.n) + " to accept"}</div>` : ""}
-  ${o.loc ? `<a class="btn" style="margin-top:6px" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${o.loc.lat},${o.loc.lng}">📍 Customer location</a>` : ""}
+  ${o.loc && o.mode === "delivery" ? `<a class="btn" style="margin-top:6px" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${o.loc.lat},${o.loc.lng}">📍 Customer location</a>` : ""}
   <div class="row tot" style="margin-top:8px"><b>₹${o.total}</b>${nx ? `<button class="act" data-adv="${o.id}" data-next="${nx}">${ACT[nx]}</button>` : (s === "cancelled" ? `<span class="mu">Cancelled</span>` : `<span class="mu">Completed ✓</span>`)}</div>
+  ${o.pay === "UPI" && !o.paid && s !== "cancelled" ? `<div style="margin-top:8px"><button data-paid="${o.id}">💳 Mark UPI payment received</button></div>` : ""}
   ${["pending", "confirmed", "preparing"].includes(s) ? `<div class="row" style="margin-top:8px"><button data-rej="${o.id}">Cancel order</button>${s === "pending" ? `<button data-blk="${esc(o.uid)}">Block customer</button>` : ""}</div>` : ""}
   ${s === "cancelled" ? `<div style="margin-top:8px"><button data-odel="${o.id}">Delete</button></div>` : ""}</div>`;
 }
@@ -275,7 +289,7 @@ function boyCard(o) {
   <div class="items">${o.items.map(x => `<div class="row"><span>${x.q} × ${esc(x.n)}</span></div>`).join("")}</div>
   <div>👤 <b>${esc(o.name)}</b></div><div class="mu">📍 ${esc(o.addr)}${o.loc ? " (pinned location)" : ""}</div>
   <div class="row" style="margin:8px 0">${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}<a class="btn" target="_blank" rel="noopener" href="${nav}">🗺 Navigate</a></div>
-  <div><b>${o.pay === "Cash" ? "Collect ₹" + o.total + " cash" : "Payment: " + esc(o.pay)}</b></div>
+  <div><b>${o.pay === "Cash" ? "Collect ₹" + o.total + " cash" : (o.paid ? "✅ Paid online. Nothing to collect." : "UPI payment not confirmed yet")}</b></div>
   ${!o.boyAck ? `<button class="big" style="margin-top:8px" data-ack="${o.id}">✅ Accept delivery</button>`
     : st === "pending" ? `<div class="mu" style="margin-top:8px">Waiting for the kitchen to accept.</div>`
     : st === "out_for_delivery" ? `<input id="otp-${o.id}" type="tel" inputmode="numeric" maxlength="4" placeholder="Customer's 4-digit OTP" style="margin-top:8px"><button class="big" data-dv="${o.id}">📦 Verify OTP and deliver</button><div class="err" id="oe-${o.id}"></div>`
