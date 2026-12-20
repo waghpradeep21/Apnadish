@@ -5,7 +5,7 @@
   function bar(text) {
     var d = document.createElement("div");
     d.id = "pwa-bar";
-    d.style.cssText = "position:fixed;bottom:84px;right:12px;z-index:50;background:#e8590c;color:#fff;border-radius:20px;padding:9px 15px;font:600 13px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.35);max-width:80vw";
+    d.style.cssText = "position:fixed;bottom:150px;right:12px;z-index:50;background:#e8590c;color:#fff;border-radius:20px;padding:9px 15px;font:600 13px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.35);max-width:80vw";
     d.textContent = text; document.body.appendChild(d); return d;
   }
   var dp = null;

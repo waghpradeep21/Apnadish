@@ -1,4 +1,5 @@
-import { db, auth, esc, FLOW, LABEL, kind, sOf, sidx, isFinal, isOpen, stepName, isGoogle, dayStr } from "./firebase.js";
+import { db, auth, esc, FLOW, LABEL, kind, sOf, sidx, isFinal, isOpen, stepName, isCustomer, dayStr } from "./firebase.js";
+import { sendOtp, verifyOtp, errText, loginHTML as phoneLogin } from "./phoneauth.js";
 import { splash } from "./ui.js";
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { doc, getDoc, addDoc, updateDoc, writeBatch, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -10,17 +11,19 @@ const LS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) 
 const SV = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const $ = id => document.getElementById(id);
 let R = null, user = null, mine = [], cart = LS("cart-" + rid) || {}, mode = (P.get("m") === "dinein" || T) ? "dinein" : "delivery";
-let vf = "", q = "", view = "menu", cartOpen = false, redeem = false;
+let vf = P.get("v") === "veg" ? "veg" : "", q = "", view = "menu", cartOpen = false, redeem = false;
 let map = null, bm = null, dm = null, unGps = null;
 let F = Object.assign({ pay: "UPI" }, LS("form") || {});
 if (T) F.table = T;
-let loginMsg = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
+let loginMsg = "", loginStep = 0, loginPhone = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
 const when = o => o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 
 onAuthStateChanged(auth, u => {
   authReady = true;
-  user = isGoogle(u) ? u : null;
+  user = isCustomer(u) ? u : null;
   if (user && !F.name) F.name = user.displayName || "";
+  if (user && user.phoneNumber && !F.phone) F.phone = user.phoneNumber.replace(/\D/g, "").slice(-10);
+  if (user) { loginStep = 0; loginMsg = ""; }
   watchMine();
   oid ? track() : draw();
 });
@@ -73,8 +76,23 @@ async function gLogin() {
   catch (e) { loginMsg = "Login failed (" + (e.code || "error") + ")."; oid ? track() : draw(); }
 }
 function loginHTML() {
-  const l = R && R.loyalty && R.loyalty.every >= 2 ? `<div class="mu">Every ${R.loyalty.every}th visit: ${esc(R.loyalty.reward || "free item")}</div>` : "";
-  return `<div class="card"><b>Login to order</b>${l}<button class="big gbtn" data-a="g" style="margin-top:10px">Continue with Google</button><div class="err">${esc(loginMsg)}</div></div>`;
+  const l = R && R.loyalty && R.loyalty.every >= 2 ? `<div class="mu" style="margin-top:4px">Every ${R.loyalty.every}th visit: ${esc(R.loyalty.reward || "free item")}</div>` : "";
+  return phoneLogin({ step: loginStep, phone: loginPhone, msg: loginMsg }, l);
+}
+function redraw() { oid ? track() : draw(); }
+async function doSend() {
+  const p = ($("lp") ? $("lp").value : loginPhone).replace(/\D/g, "").slice(-10);
+  loginPhone = p;
+  if (p.length !== 10) { loginMsg = "Enter a valid 10-digit mobile number."; return redraw(); }
+  loginMsg = "Sending OTP…"; redraw();
+  const err = await sendOtp(p);
+  if (err) { loginMsg = errText(err); loginStep = 0; } else { loginStep = 1; loginMsg = "OTP sent to +91 " + p; }
+  redraw();
+}
+async function doVerify() {
+  const code = ($("otp") ? $("otp").value : "").trim();
+  if (code.length < 4) { loginMsg = "Enter the OTP."; return redraw(); }
+  if (!(await verifyOtp(code))) { loginMsg = "Wrong OTP. Try again."; redraw(); }
 }
 function loyHTML(L) {
   const dots = Array.from({ length: L.N }, (_, i) => i < L.N - 1
@@ -127,14 +145,14 @@ function draw() {
   if (!authReady) { app.innerHTML = `<div class="hero"><h1>${esc(R.name)}</h1><div class="hd">Loading…</div></div>`; return; }
   if (R.active === false) { app.innerHTML = `<div class="hero"><h1>${esc(R.name)}</h1></div><div class="card">This restaurant is not taking orders right now.</div>`; return; }
   if (!user) {
-    app.innerHTML = `<div class="hero"><div class="hs">Welcome to</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>` + loginHTML();
+    app.innerHTML = `<div class="hero"><div class="hmark" style="margin-bottom:8px"><img src="logo-mark.png" alt="ApnaDish"></div><div class="hs">Welcome to</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>` + loginHTML();
     return;
   }
   const c = calc(), L = loy(), my = mine.filter(o => o.rid === rid), openN = my.filter(isOpen).length;
   if (cartOpen && !c.q) cartOpen = false;
   document.body.style.overflow = cartOpen ? "hidden" : "";
-  const first = (user.displayName || "").split(" ")[0] || "Account";
-  app.innerHTML = `<div class="hero"><div class="row"><span class="hs">Welcome to</span><button class="ghost" data-a="lo">${esc(first)} · Logout</button></div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
+  const first = (user.displayName || "").split(" ")[0] || (user.phoneNumber ? "+91 " + user.phoneNumber.slice(-10) : "Account");
+  app.innerHTML = `<div class="hero"><div class="row">${P.get("m") === "delivery" ? `<a class="ghost" style="text-decoration:none;display:inline-grid;place-items:center;padding:0 12px;border-radius:10px" href="delivery.html">‹ Restaurants</a>` : `<span class="hs">Welcome to</span>`}<button class="ghost" data-a="lo">${esc(first)} · Logout</button></div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}<div class="hd">⏱ ${(R.prep || 20) + (R.dtime || 15)}-${(R.prep || 20) + (R.dtime || 15) + 10} mins${R.fee === 0 ? " · Free delivery" : R.free ? " · Free delivery above ₹" + R.free : ""}</div>${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
   <div class="tabs"><button class="${view === "menu" ? "on" : ""}" data-a="view" data-v="menu">Menu</button><button class="${view === "orders" ? "on" : ""}" data-a="view" data-v="orders">My orders${openN ? ` (${openN})` : ""}</button></div>
   ${view === "menu" ? menuHTML(L) : ordersHTML(L, my)}
   ${c.q && view === "menu" ? `<div class="cartbar" data-a="opencart"><span><b>${c.q} item${c.q > 1 ? "s" : ""}</b> · ₹${c.sub}</span><b>View cart ›</b></div>` : ""}
@@ -148,6 +166,9 @@ app.addEventListener("click", e => {
   }
   const a = t.dataset.a;
   if (a === "g") gLogin();
+  else if (a === "sendotp") doSend();
+  else if (a === "verify") doVerify();
+  else if (a === "chg") { loginStep = 0; loginMsg = ""; redraw(); }
   else if (a === "lo") signOut(auth);
   else if (a === "view") { view = t.dataset.v; draw(); }
   else if (a === "veg") { vf = vf === t.dataset.v ? "" : t.dataset.v; draw(); }
@@ -184,7 +205,7 @@ async function place() {
     const ref = doc(collection(db, "orders")), code = String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
     const bt = writeBatch(db);
     bt.set(ref, {
-      uid: user.uid, cname: user.displayName || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
+      uid: user.uid, cname: user.displayName || F.name || user.phoneNumber || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
       name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
       upi: R.upi || "", paid: false, estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: orderLoc, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
     if (mode === "delivery") bt.set(doc(db, "orderCodes", ref.id), { uid: user.uid, code });   // delivery OTP, readable only by this customer

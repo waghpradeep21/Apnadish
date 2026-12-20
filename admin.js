@@ -19,7 +19,7 @@ onAuthStateChanged(auth, u => {
   u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ? superDash() : startRest(u);
 });
 function login(msg = "") {
-  app.innerHTML = `<h1>Login</h1><div class="card"><input id="e" placeholder="Username" autocapitalize="none"><input id="p" type="password" placeholder="Password"><button class="big" id="go">Login</button><div class="err">${esc(msg)}</div></div>`;
+  app.innerHTML = `<img class="blogo" src="logo.png" alt="ApnaDish"><h1 style="text-align:center">Partner login</h1><div class="card"><input id="e" placeholder="Username" autocapitalize="none"><input id="p" type="password" placeholder="Password"><button class="big" id="go">Login</button><div class="err">${esc(msg)}</div></div>`;
   $("go").onclick = () => signInWithEmailAndPassword(auth, toEmail($("e").value), $("p").value).catch(() => login("Wrong username or password"));
 }
 function pwHTML(p) {

@@ -1,10 +1,11 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { firebaseConfig } from "./firebase-config.js";
 export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch(() => {});   // stay logged in on this phone (no OTP every time)
 export const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 export const kind = o => (o.mode === "delivery" ? "delivery" : "dinein");
 export const FLOW = {
@@ -23,3 +24,4 @@ export const next = o => { const f = FLOW[kind(o)], i = f.indexOf(sOf(o)); retur
 export const fee = (sales, flat) => (sales > 10000 ? Math.round(sales * 0.1) : (flat || 499));
 export const isGoogle = u => !!u && u.providerData.some(p => p.providerId === "google.com");
 export const dayStr = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+export const isCustomer = u => !!u && (!!u.phoneNumber || u.providerData.some(p => p.providerId === "google.com"));

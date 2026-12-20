@@ -13,6 +13,13 @@ service cloud.firestore {
     function codeOf(oid) {
       return get(/databases/$(database)/documents/orderCodes/$(oid)).data.code;
     }
+    function geoOk(rid, data) {
+      let r = rest(rid);
+      let lim = data.mode == 'delivery' ? r.get('radius', 0) : r.get('dineKm', 0);
+      return r.get('lat', null) == null || lim == 0
+        || (data.get('loc', null) != null
+            && math.pow((data.loc.lng - r.lng) * r.cosLat * 111.32, 2) + math.pow((data.loc.lat - r.lat) * 110.57, 2) <= math.pow(lim * 1.05, 2));
+    }
     function isOwner(rid) {
       return request.auth != null && rest(rid).ownerUid == request.auth.uid;
     }
@@ -22,23 +29,25 @@ service cloud.firestore {
       allow update: if isAdmin() || (request.auth != null
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['name','desc','offers','wa','fee','free','prep','dtime','loyalty','boys','boyUids','menu','blocked','mustChange']));
+             .hasOnly(['name','desc','offers','wa','fee','free','prep','dtime','upi','lat','lng','cosLat','radius','dineKm','loyalty','boys','boyUids','menu','blocked','mustChange']));
     }
     match /orders/{o} {
       allow create: if request.auth != null
-                    && request.auth.token.firebase.sign_in_provider == 'google.com'
+                    && request.auth.token.firebase.sign_in_provider in ['google.com','phone']
                     && request.resource.data.uid == request.auth.uid
                     && request.resource.data.status == 'pending'
+                    && request.resource.data.get('paid', false) == false
                     && request.resource.data.items.size() > 0
                     && request.resource.data.items.size() <= 30
                     && rest(request.resource.data.rid).get('active', true) != false
-                    && !(request.auth.uid in rest(request.resource.data.rid).get('blocked', []));
+                    && !(request.auth.uid in rest(request.resource.data.rid).get('blocked', []))
+                    && geoOk(request.resource.data.rid, request.resource.data);
       allow get, list: if isAdmin()
                        || (request.auth != null && resource.data.uid == request.auth.uid)
                        || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid)
                        || isOwner(resource.data.rid);
       allow update: if (isOwner(resource.data.rid)
-                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid','boyAck','etaAt','etaMin']))
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid','boyAck','etaAt','etaMin','paid']))
                     || (request.auth != null
                         && resource.data.get('boyUid', '') == request.auth.uid
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
