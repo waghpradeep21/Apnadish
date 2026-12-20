@@ -122,3 +122,9 @@ body.home{padding-bottom:170px}
 .brand{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .brand b{font-size:21px;font-weight:900;letter-spacing:.2px}
 .blogo{display:block;width:min(70vw,260px);height:auto;margin:6px auto 12px}
+
+.deal{flex:none;width:240px;min-height:104px;border-radius:18px;padding:14px;color:#fff;text-decoration:none;display:flex;flex-direction:column;justify-content:space-between;scroll-snap-align:start}
+.dt{font-weight:900;font-size:17px;line-height:1.2;text-shadow:0 1px 6px rgba(0,0,0,.35)}.dn{font-size:12px;font-weight:700;margin-top:10px;opacity:.95}
+.rcrd{flex:none;width:210px;text-align:left;display:block;background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:12px;color:var(--tx);box-shadow:var(--sh);min-height:0}
+.rtop{display:flex;align-items:center;gap:8px;margin-bottom:6px}.rm{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:16px}
+.dl2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rb2{margin-top:8px;color:var(--ok);font-weight:800;font-size:13px}

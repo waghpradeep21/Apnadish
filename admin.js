@@ -85,13 +85,39 @@ async function load() {
       <div style="margin:6px 0">Orders: <b>${r._n}</b> · Sales: <b>₹${r._s}</b><br>Fee: <b>₹${r._f}</b> <span class="mu">(${r._s > 10000 ? "10% of sales" : "monthly plan ₹" + (r.flat || 499)})</span></div>
       <label>Monthly plan fee ₹</label><input type="number" value="${r.flat || 499}" data-flat="${r.id}">
       <button data-act="${r.id}" data-to="${r.active === false ? 1 : 0}">${r.active === false ? "Activate" : "Suspend"}</button>
-      <details><summary class="mu">New login (forgot password)</summary><input placeholder="New username" id="nu-${r.id}" autocapitalize="none"><input placeholder="New password" id="np-${r.id}"><button data-nl="${r.id}">Create new login</button><div class="err" id="ne-${r.id}"></div></details></div>`).join("") || "No restaurants yet.";
+      <details><summary class="mu">New login (forgot password)</summary><input placeholder="New username" id="nu-${r.id}" autocapitalize="none"><input placeholder="New password" id="np-${r.id}"><button data-nl="${r.id}">Create new login</button><div class="err" id="ne-${r.id}"></div></details>
+      <details><summary class="mu">⚙️ Manage offers, delivery time, delivery boys</summary>
+        <label>Offers (one per line)</label><textarea id="ao-${r.id}">${esc((r.offers || []).join("\n"))}</textarea>
+        <label>Food ready time (minutes)</label><input id="ap-${r.id}" type="number" value="${r.prep || 20}">
+        <label>Delivery travel time (minutes)</label><input id="ad-${r.id}" type="number" value="${r.dtime || 15}">
+        <button data-asave="${r.id}">Save offers and times</button><div class="mu" id="as-${r.id}" style="margin:4px 0 8px"></div>
+        <b>Delivery boys</b>
+        ${(r.boys || []).map(b => `<div class="mu">🛵 ${esc(b.n)} · ${esc(b.ph)} · login: ${esc(b.un || "-")}</div>`).join("") || `<div class="mu">None yet.</div>`}
+        <input id="bn-${r.id}" placeholder="Name" style="margin-top:8px"><input id="bp-${r.id}" type="tel" placeholder="Phone"><input id="bu-${r.id}" placeholder="Login username" autocapitalize="none"><input id="bw-${r.id}" placeholder="Password (6+)">
+        <button data-aboy="${r.id}">Add delivery boy</button><div class="err" id="be-${r.id}"></div></details></div>`).join("") || "No restaurants yet.";
     document.querySelectorAll("[data-flat]").forEach(i => i.onchange = () => updateDoc(doc(db, "restaurants", i.dataset.flat), { flat: +i.value || 499 }).then(load));
     document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => updateDoc(doc(db, "restaurants", b.dataset.act), { active: b.dataset.to === "1" }).then(load));
     document.querySelectorAll("[data-nl]").forEach(b => b.onclick = async () => {
       const id = b.dataset.nl, un = $("nu-" + id).value.trim().toLowerCase(), pw = $("np-" + id).value;
       try { const uid = await mkUser(un, pw); await updateDoc(doc(db, "restaurants", id), { ownerUid: uid, username: un, mustChange: true }); load(); }
       catch (e) { $("ne-" + id).textContent = errTxt(e); }
+    });
+    document.querySelectorAll("[data-asave]").forEach(b => b.onclick = async () => {
+      const id = b.dataset.asave;
+      try {
+        await updateDoc(doc(db, "restaurants", id), { offers: $("ao-" + id).value.split("\n").map(s => s.trim()).filter(Boolean), prep: Math.max(1, +$("ap-" + id).value || 20), dtime: Math.max(0, +$("ad-" + id).value || 15) });
+        $("as-" + id).textContent = "Saved ✓";
+      } catch (e) { $("as-" + id).textContent = "Could not save."; }
+    });
+    document.querySelectorAll("[data-aboy]").forEach(b => b.onclick = async () => {
+      const id = b.dataset.aboy, n = $("bn-" + id).value.trim(), ph = $("bp-" + id).value.trim(), un = $("bu-" + id).value.trim().toLowerCase(), pw = $("bw-" + id).value, er = $("be-" + id);
+      if (!n || !ph) { er.textContent = "Enter name and phone."; return; }
+      try {
+        const uid = await mkUser(un, pw), r = (await getDoc(doc(db, "restaurants", id))).data();
+        const boys = [...(r.boys || []), { n, ph, uid, un }];
+        await updateDoc(doc(db, "restaurants", id), { boys, boyUids: boys.map(x => x.uid).filter(Boolean) });
+        load();
+      } catch (e) { er.textContent = errTxt(e); }
     });
   } catch (e) { $("sum").textContent = "Could not load (" + (e.code || e.message) + ")."; }
 }

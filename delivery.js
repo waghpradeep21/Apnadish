@@ -53,7 +53,7 @@ const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" st
   <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div>${(r.offers || []).slice(0, 2).map(x => `<div class="of">🎉 ${esc(x)}</div>`).join("")}</div></a>`;
 function feedFood() {
   const rs = filtered();
-  return `<div class="promo"><div><div class="pt">Feast on your</div><div class="pb">Cravings</div><button class="pbtn" data-a="browse">ORDER NOW</button></div><div class="pe">🍛🍕</div></div>
+  return `${dealsHTML(rs)}${reorderRow()}
   ${rs.length ? `<h3>Top picks near you</h3><div class="hscroll">${rs.slice(0, 8).map(pcard).join("")}</div>` : ""}
   <h3>What's on your mind?</h3><div class="hscroll">${CATS.map(c => `<button class="cat ${kw === c[0] ? "on" : ""}" data-a="kw" data-k="${c[0]}"><div class="cimg">${c[1]}</div>${c[0]}</button>`).join("")}</div>
   <h3 id="all">${rs.length} restaurant${rs.length === 1 ? "" : "s"} to explore</h3>${rs.map(rcard).join("") || `<div class="card mu">No restaurants found for this filter.</div>`}`;
@@ -96,6 +96,11 @@ app.addEventListener("click", e => {
   else if (a === "clr") { try { localStorage.removeItem("cart-" + t.dataset.r); } catch (er) {} draw(); }
   else if (a === "g") signInWithPopup(auth, new GoogleAuthProvider()).catch(er => { loginMsg = "Login failed (" + (er.code || "error") + ")."; draw(); });
   else if (a === "lo") signOut(auth);
+  else if (a === "reorder") {
+    const o = mine.find(x => x.id === t.dataset.o), r = o && list.find(x => x.id === o.rid); if (!r) return;
+    const cart = {}; o.items.forEach(x => { const i = (r.menu || []).findIndex(m => m.n === x.n); if (i >= 0) cart[i] = x.q; });
+    SV("cart-" + r.id, cart); location.href = link(r);
+  }
   else if (a === "sendotp") doSend();
   else if (a === "verify") doVerify();
   else if (a === "chg") { loginStep = 0; loginMsg = ""; draw(); }
@@ -129,4 +134,25 @@ async function doVerify() {
   const code = (document.getElementById("otp") ? document.getElementById("otp").value : "").trim();
   if (code.length < 4) { loginMsg = "Enter the OTP."; return draw(); }
   if (!(await verifyOtp(code))) { loginMsg = "Wrong OTP. Try again."; draw(); }
+}
+
+function dealsHTML(rs) {
+  const out = [];
+  rs.forEach(r => (r.offers || []).forEach(t => out.push([r, "🎉", t])));
+  rs.forEach(r => { if (r.loyalty && r.loyalty.every >= 2) out.push([r, "🎁", `Every ${r.loyalty.every}th visit FREE: ${r.loyalty.reward || "free item"}`]); });
+  rs.forEach(r => { if (r.free > 0) out.push([r, "🛵", `Free delivery above ₹${r.free}`]); });
+  if (!out.length) return "";
+  return `<h3>🎉 Offers for you</h3><div class="hscroll">${out.slice(0, 12).map(([r, ic, t]) => `<a class="deal" href="${link(r)}" style="background:${grad(r.name)}"><div class="dt">${ic} ${esc(t.slice(0, 70))}</div><div class="dn">${esc(r.name)} · Order now ›</div></a>`).join("")}</div>`;
+}
+function reorderRow() {
+  if (!user) return "";
+  const seen = new Set(), items = [];
+  for (const o of mine) {
+    if (seen.has(o.rid) || sOf(o) === "cancelled") continue;
+    const r = list.find(x => x.id === o.rid); if (!r) continue;
+    seen.add(o.rid); items.push([r, o]); if (items.length >= 5) break;
+  }
+  if (!items.length) return "";
+  return `<h3>🔁 Order again</h3><div class="hscroll">${items.map(([r, o]) => `<button class="rcrd" data-a="reorder" data-o="${o.id}"><div class="rtop"><span class="rm" style="background:${grad(r.name)}">${remo(r)}</span><b>${esc(r.name)}</b></div>
+    <div class="mu dl2">${esc(o.items.map(x => x.q + "× " + x.n).join(", "))}</div><div class="rb2">Reorder · ₹${o.total}</div></button>`).join("")}</div>`;
 }
