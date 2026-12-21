@@ -107,11 +107,11 @@ const dishesHTML = () => {
   const t = q.trim().toLowerCase();
   const items = (R.menu || []).map((m, i) => ({ m, i })).filter(x => (!t || x.m.n.toLowerCase().includes(t)) && (vf === "" || (vf === "veg" ? x.m.v !== false : x.m.v === false)));
   return items.map(({ m, i }) => { const n = cart[i] || 0; return `<div class="dish"><div><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span><b>${esc(m.n)}</b><div class="pr">₹${m.p}</div>${m.d ? `<div class="mu">${esc(m.d)}</div>` : ""}</div>
-    <div>${n ? `<div class="stp"><button data-d="-1" data-i="${i}">−</button><span>${n}</span><button data-d="1" data-i="${i}">+</button></div>` : `<button class="addb" data-d="1" data-i="${i}">ADD</button>`}</div></div>`; }).join("") || `<div class="mu" style="padding:16px 0">No dishes found.</div>`;
+    <div>${n ? `<div class="stp"><button data-d="-1" data-i="${i}">−</button><span>${n}</span><button data-d="1" data-i="${i}">+</button></div>` : m.a === false ? `<span class="mu" style="font-weight:700">Sold out</span>` : R.open === false ? `<span class="mu">Closed</span>` : `<button class="addb" data-d="1" data-i="${i}">ADD</button>`}</div></div>`; }).join("") || `<div class="mu" style="padding:16px 0">No dishes found.</div>`;
 };
 function menuHTML(L) {
   const lm = L ? (L.avail ? `🎁 Your next order is FREE: ${esc(L.reward)}!` : L.claimed ? `🎁 Free reward claimed on your current order` : `🎁 ${L.N - 1 - L.cnt} more visit(s) to get: ${esc(L.reward)}`) : "";
-  return `${(R.offers || []).length ? `<div class="chips">${R.offers.map(x => `<div class="offer">🎉 ${esc(x)}</div>`).join("")}</div>` : ""}
+  return `${R.open === false ? `<div class="banner" style="background:rgba(224,49,49,.15);color:#e03131">🔴 Currently closed. Orders are not being accepted right now.</div>` : ""}${(R.offers || []).length ? `<div class="chips">${R.offers.map(x => `<div class="offer">🎉 ${esc(x)}</div>`).join("")}</div>` : ""}
   ${lm ? `<div class="banner">${lm}</div>` : ""}
   <input id="q" placeholder="🔍 Search dishes" value="${esc(q)}">
   <div class="chips" style="padding-top:0"><button class="chip ${vf === "veg" ? "on" : ""}" data-a="veg" data-v="veg">🟢 Veg</button><button class="chip ${vf === "non" ? "on" : ""}" data-a="veg" data-v="non">🔴 Non-veg</button></div>
@@ -185,6 +185,9 @@ async function place() {
   keep();
   const c = calc(), L = loy(), err = $("err");
   if (!user) { err.textContent = "Please login first."; return; }
+  if (R.open === false) { err.textContent = "Sorry, the restaurant is closed right now."; return; }
+  const soldOut = (R.menu || []).find((m, i) => cart[i] && m.a === false);
+  if (soldOut) { err.textContent = soldOut.n + " is sold out. Please remove it from your cart."; return; }
   if (mine.filter(o => o.rid === rid && isOpen(o)).length >= 2) { err.textContent = "You already have 2 open orders here. Wait until they are completed."; return; }
   if (mode === "dinein" && !(F.table || "").trim()) { err.textContent = "Please enter your table number."; return; }
   if (mode === "dinein" && (F.phone || "").replace(/\D/g, "").length < 10) { err.textContent = "Please enter your 10-digit mobile number."; return; }

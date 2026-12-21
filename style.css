@@ -128,3 +128,17 @@ body.home{padding-bottom:170px}
 .rcrd{flex:none;width:210px;text-align:left;display:block;background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:12px;color:var(--tx);box-shadow:var(--sh);min-height:0}
 .rtop{display:flex;align-items:center;gap:8px;margin-bottom:6px}.rm{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:16px}
 .dl2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rb2{margin-top:8px;color:var(--ok);font-weight:800;font-size:13px}
+/* admin + restaurant dashboards */
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
+.tile{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;box-shadow:var(--sh)}.tile b{display:block;font-size:22px}.tile span{font-size:12px;color:var(--mu)}
+.tg{position:relative;display:inline-block;width:56px;height:32px;flex:none}
+.tg input{position:absolute;opacity:0;width:0;height:0;padding:0;margin:0;border:0}
+.tg i{position:absolute;inset:0;border-radius:32px;background:#c9c9d1;transition:.2s}
+.tg i:before{content:"";position:absolute;width:26px;height:26px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.tg input:checked+i{background:var(--ok)}.tg input:checked+i:before{transform:translateX(24px)}
+.rhead{background:var(--hero);color:#fff;border-radius:20px;padding:16px;margin-bottom:10px}
+.chip2{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:700;margin-left:4px}
+.c-on{background:rgba(27,166,114,.15);color:var(--ok)}.c-off{background:rgba(224,49,49,.14);color:#e03131}.c-sus{background:rgba(150,150,160,.22);color:var(--mu)}
+.sect{font-size:12px;font-weight:800;color:var(--mu);text-transform:uppercase;letter-spacing:.6px;margin:18px 0 8px}
+.danger{border-color:#e03131;color:#e03131;width:100%}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--bd);font-size:14px}.kv:last-child{border-bottom:0}.kv span:first-child{color:var(--mu)}.kv span:last-child{text-align:right;font-weight:600}

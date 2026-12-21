@@ -1,16 +1,18 @@
-import { db, auth, esc, LABEL, sOf, isFinal, isOpen, next, stepName, fee, isGoogle, dayStr } from "./firebase.js";
+import { db, auth, esc, sOf, isFinal, isOpen, next, stepName, fee, isGoogle, dayStr } from "./firebase.js";
 import { firebaseConfig, ADMIN_EMAIL, USER_DOMAIN } from "./firebase-config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { enableSound, ring, isOn, silence, testSound } from "./alarm.js";
 
-import { enableSound, ring, isOn, silence } from "./alarm.js";
 const app = document.getElementById("app"), $ = id => document.getElementById(id);
-const sauth = getAuth(initializeApp(firebaseConfig, "sec"));   // second auth, used only to create restaurant logins
+const sauth = getAuth(initializeApp(firebaseConfig, "sec"));   // second auth, only used to create logins
 const toEmail = s => { s = s.trim().toLowerCase(); return s.includes("@") ? s : s + "@" + USER_DOMAIN; };
 const base = location.origin + location.pathname.replace(/[^/]*$/, "");
 let unsub = null, first = true, rid = null, R = null, ORD = [], OF = null;
+let AR = [], AO = [], af = "all", aq = "", asort = "sales", amonth = "";
 const ACT = { confirmed: "✅ Accept order", preparing: "👨‍🍳 Start preparing", out_for_delivery: "🛵 Out for delivery", delivered: "📦 Mark delivered", served: "🍽️ Mark served" };
+const ym0 = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
 
 onAuthStateChanged(auth, u => {
   if (unsub) { unsub(); unsub = null; }
@@ -36,97 +38,211 @@ async function changePw(p, after) {
     m.textContent = "Password changed ✓"; ["c", "n", "n2"].forEach(k => $(p + k).value = "");
   } catch (e) { m.textContent = "Could not change password (" + (e.code || "error") + ")."; }
 }
-
-/* ---------------- Platform admin ---------------- */
-function superDash() {
-  const d = new Date(), ym = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
-  app.innerHTML = `<div class="row"><h1>Platform admin</h1><button id="out">Logout</button></div>
-  <div class="card mu">Home delivery page (all restaurants):<br><b style="word-break:break-all">${esc(base)}delivery.html</b></div>
-  <div class="card"><label>Month</label><input type="month" id="mo" value="${ym}"></div>
-  <div id="sum" class="mu">Loading…</div>
-  <h3>Create restaurant + login</h3><div class="card">
-    <input id="cn" placeholder="Restaurant name"><input id="cid" placeholder="Link id (letters, e.g. dawath)" autocapitalize="none">
-    <input id="cwa" placeholder="Restaurant phone with 91"><input id="cu" placeholder="Login username" autocapitalize="none"><input id="cp" placeholder="Temporary password (6+)">
-    <input id="cf" type="number" placeholder="Monthly plan fee ₹ (default 499)">
-    <button class="big" id="mk">Create</button><div class="err" id="er"></div></div>
-  <h3>Restaurants</h3><div id="list"></div>
-  <h3>Change my password</h3><div class="card">${pwHTML("a")}</div>`;
-  $("out").onclick = () => signOut(auth); $("a" + "go").onclick = () => changePw("a");
-  $("mk").onclick = createRest; $("mo").onchange = load; load();
-}
 async function mkUser(un, pw) {
   if (!/^[a-z0-9._-]{3,}$/.test(un)) throw { code: "bad-username" };
   const c = await createUserWithEmailAndPassword(sauth, un + "@" + USER_DOMAIN, pw);
   await signOut(sauth); return c.user.uid;
 }
 const errTxt = e => e.code === "auth/email-already-in-use" ? "Username already taken." : e.code === "bad-username" ? "Username: 3+ letters/numbers only." : e.code === "auth/weak-password" ? "Password must be 6+ characters." : "Failed (" + (e.code || e.message) + ")";
+
+/* ---------------- CSV ---------------- */
+const cell = v => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+function csvOf(orders, names) {
+  const head = ["Date", "Time", "Order ID", "Restaurant", "Type", "Table", "Status", "Customer", "Phone", "Address", "Items", "Item total", "Delivery fee", "Total", "Payment", "UPI paid", "Delivery boy", "Free reward"];
+  const rows = orders.slice().sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)).map(o => {
+    const d = o.createdAt ? new Date(o.createdAt.seconds * 1000) : null;
+    return [d ? d.toLocaleDateString("en-IN") : (o.day || ""), d ? d.toLocaleTimeString("en-IN") : "", o.id.slice(0, 6).toUpperCase(), names[o.rid] || o.rname || o.rid,
+      o.mode === "delivery" ? "Delivery" : "Dine-in", o.table || "", stepName(o), o.name || o.cname || "", o.phone || "", o.mode === "delivery" ? (o.addr || "") : "",
+      (o.items || []).map(x => x.q + " x " + x.n).join("; "), o.sub ?? "", o.fee ?? "", o.total, o.pay || "", o.pay === "UPI" ? (o.paid ? "Yes" : "No") : "", o.boy ? o.boy.n : "", o.redeem ? o.reward : ""].map(cell).join(",");
+  });
+  return [head.map(cell).join(","), ...rows].join("\r\n");
+}
+function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + text], { type: "text/csv;charset=utf-8" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+
+/* ---------------- Sound + live location helpers ---------------- */
+function sndUI(n, what) {
+  const el = $("snd"); if (!el) return;
+  const red = "background:rgba(224,49,49,.15);color:#e03131";
+  if (!isOn()) {
+    el.innerHTML = `<button class="big" id="sndon" style="margin-bottom:10px">🔔 Tap to turn ON order sound</button>${n ? `<div class="banner" style="${red}">${n} ${what} waiting. Sound is OFF!</div>` : ""}`;
+    $("sndon").onclick = async () => { if (await enableSound()) ring(n > 0); sndUI(n, what); };
+    return;
+  }
+  el.innerHTML = n ? `<div class="banner" style="${red}">🔔 ${n} ${what} waiting! <button id="sndmute" style="margin-left:6px">Silence 1 min</button></div>`
+    : `<div class="banner">🔔 Sound ON · screen stays awake <button id="sndtest" style="margin-left:6px">🔊 Test</button></div><div class="mu" style="margin:-4px 0 8px">Set your phone media volume to maximum.</div>`;
+  const m = $("sndmute"); if (m) m.onclick = () => silence(60000);
+  const t = $("sndtest"); if (t) t.onclick = () => testSound();
+}
+function alarm(n, what) { ring(n > 0); sndUI(n, what); }
+let watchId = null, lastW = { t: 0, lat: 0, lng: 0 }, trackIds = [];
+const dist = (a, b, c, d) => { const p = Math.PI / 180, x = (c - a) * p, y = (d - b) * p * Math.cos(a * p); return Math.sqrt(x * x + y * y) * 6371000; };
+function syncTracking(ids) {
+  trackIds = ids;
+  if (ids.length && watchId === null && navigator.geolocation) {
+    watchId = navigator.geolocation.watchPosition(onPos, () => { const g = $("gps"); if (g) g.textContent = "⚠️ Please allow location access so the customer can track you."; }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  }
+  if (!ids.length && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; const g = $("gps"); if (g) g.textContent = ""; }
+}
+function onPos(p) {
+  const la = p.coords.latitude, lo = p.coords.longitude, now = Date.now(), dt = now - lastW.t;
+  if (dt < 15000) return;
+  if (dt < 30000 && dist(lastW.lat, lastW.lng, la, lo) < 30) return;
+  lastW = { t: now, lat: la, lng: lo };
+  trackIds.forEach(id => setDoc(doc(db, "tracking", id), { lat: la, lng: lo, ts: serverTimestamp(), boyUid: auth.currentUser ? auth.currentUser.uid : "" }).catch(() => {}));
+  const g = $("gps"); if (g) g.textContent = "📡 Sharing live location · " + new Date().toLocaleTimeString("en-IN");
+}
+
+/* ================= PLATFORM ADMIN ================= */
+function superDash() {
+  amonth = amonth || ym0();
+  app.innerHTML = `<div class="row"><div class="brand" style="margin:0"><div class="hmark" style="background:var(--card);box-shadow:var(--sh)"><img src="logo-mark.png" alt=""></div><b>ApnaDish Admin</b></div><button id="out">Logout</button></div>
+  <div class="tiles" id="tiles" style="margin-top:12px"></div>
+  <div class="card"><div class="row"><div style="flex:1"><label>Month</label><input type="month" id="mo" value="${amonth}" style="margin:0"></div><button id="exp" style="margin-top:16px">⬇️ Export CSV</button></div>
+    <div class="mu" style="margin-top:6px">CSV has all restaurants' orders for this month (opens in Excel / Google Sheets).</div></div>
+  <input id="sq" placeholder="🔍 Search restaurant, link id or username" value="${esc(aq)}">
+  <div class="row" style="margin-bottom:8px"><div class="chips" id="sf" style="padding:0"></div><select id="ss" style="width:auto;margin:0"><option value="sales">Top sales</option><option value="orders">Most orders</option><option value="name">Name A-Z</option></select></div>
+  <div id="list"><div class="mu">Loading…</div></div>
+  <details class="card"><summary><b>➕ Create restaurant + login</b></summary>
+    <input id="cn" placeholder="Restaurant name"><input id="cid" placeholder="Link id (letters, e.g. dawath)" autocapitalize="none"><input id="cwa" placeholder="Restaurant phone with 91">
+    <input id="cu" placeholder="Login username" autocapitalize="none"><input id="cp" placeholder="Temporary password (6+)"><input id="cf" type="number" placeholder="Monthly plan fee ₹ (default 499)">
+    <button class="big" id="mk">Create</button><div class="err" id="er"></div></details>
+  <details class="card"><summary><b>🔑 Change my password</b></summary>${pwHTML("a")}</details>
+  <div class="card mu">Home delivery page:<br><b style="word-break:break-all">${esc(base)}delivery.html</b></div>`;
+  $("ss").value = asort;
+  $("out").onclick = () => signOut(auth); $("ago").onclick = () => changePw("a"); $("mk").onclick = createRest;
+  $("mo").onchange = () => { amonth = $("mo").value || ym0(); load(); };
+  $("sq").oninput = e => { aq = e.target.value; renderList(); };
+  $("ss").onchange = e => { asort = e.target.value; renderList(); };
+  $("exp").onclick = () => { const names = {}; AR.forEach(r => names[r.id] = r.name); if (!AO.length) { alert("No orders in this month."); return; } download("apnadish-orders-" + amonth + ".csv", csvOf(AO, names)); };
+  $("list").addEventListener("click", async e => {
+    const t = e.target.closest("[data-edit],[data-act]"); if (!t) return;
+    if (t.dataset.edit) return adminEdit(t.dataset.edit);
+    await updateDoc(doc(db, "restaurants", t.dataset.act), { active: t.dataset.to === "1" }); load();
+  });
+  load();
+}
 async function createRest() {
   const g = k => $(k).value.trim(), id = g("cid").toLowerCase().replace(/[^a-z0-9-]/g, ""), un = g("cu").toLowerCase(), er = $("er");
   if (!g("cn") || !id || !un || !g("cp")) { er.textContent = "Fill name, link id, username and password."; return; }
   try {
     if ((await getDoc(doc(db, "restaurants", id))).exists()) { er.textContent = "That link id already exists."; return; }
     const uid = await mkUser(un, g("cp"));
-    await setDoc(doc(db, "restaurants", id), { name: g("cn"), wa: g("cwa"), desc: "", offers: [], fee: 20, free: 300, loyalty: { every: 5, reward: "Free item" },
-      boys: [], blocked: [], menu: [{ n: "Sample item", p: 100, d: "", v: true }], ownerUid: uid, username: un, mustChange: true, active: true, flat: +g("cf") || 499 });
+    await setDoc(doc(db, "restaurants", id), { name: g("cn"), wa: g("cwa"), desc: "", offers: [], fee: 20, free: 300, prep: 20, dtime: 15, loyalty: { every: 5, reward: "Free item" },
+      boys: [], boyUids: [], blocked: [], menu: [{ n: "Sample item", p: 100, d: "", v: true, a: true }], ownerUid: uid, username: un, mustChange: true, active: true, open: true, flat: +g("cf") || 499 });
     er.textContent = "Created ✓ Give the username and temporary password to the restaurant."; load();
   } catch (e) { er.textContent = errTxt(e); }
 }
 async function load() {
-  const [y, m] = $("mo").value.split("-").map(Number), a = new Date(y, m - 1, 1), b = new Date(y, m, 1);
-  $("sum").textContent = "Loading…";
+  const [y, m] = amonth.split("-").map(Number), a = new Date(y, m - 1, 1), b = new Date(y, m, 1);
   try {
     const [rs, os] = await Promise.all([getDocs(collection(db, "restaurants")), getDocs(query(collection(db, "orders"), where("createdAt", ">=", a), where("createdAt", "<", b)))]);
-    const S = {}; os.docs.forEach(d => { const o = d.data(); if (!isFinal(o)) return; const x = S[o.rid] || (S[o.rid] = { n: 0, s: 0 }); x.n++; x.s += o.total; });
-    const rows = rs.docs.map(d => ({ id: d.id, ...d.data() })); let tf = 0, ts = 0;
-    rows.forEach(r => { const x = S[r.id] || { n: 0, s: 0 }; r._n = x.n; r._s = x.s; r._f = fee(x.s, r.flat); tf += r._f; ts += x.s; });
-    $("sum").innerHTML = `<div class="card"><b>Platform fee this month: ₹${tf}</b><div class="mu">${rows.length} restaurants · total sales ₹${ts}</div></div>`;
-    $("list").innerHTML = rows.map(r => `<div class="card"><div class="row"><b>${esc(r.name)}</b><span class="mu">${r.active === false ? "⛔ Suspended" : "✅ Active"}</span></div>
-      <div class="mu" style="word-break:break-all">👤 ${esc(r.username || "-")} · ${esc(base)}?r=${esc(r.id)}</div>
-      <div style="margin:6px 0">Orders: <b>${r._n}</b> · Sales: <b>₹${r._s}</b><br>Fee: <b>₹${r._f}</b> <span class="mu">(${r._s > 10000 ? "10% of sales" : "monthly plan ₹" + (r.flat || 499)})</span></div>
-      <label>Monthly plan fee ₹</label><input type="number" value="${r.flat || 499}" data-flat="${r.id}">
-      <button data-act="${r.id}" data-to="${r.active === false ? 1 : 0}">${r.active === false ? "Activate" : "Suspend"}</button>
-      <details><summary class="mu">New login (forgot password)</summary><input placeholder="New username" id="nu-${r.id}" autocapitalize="none"><input placeholder="New password" id="np-${r.id}"><button data-nl="${r.id}">Create new login</button><div class="err" id="ne-${r.id}"></div></details>
-      <details><summary class="mu">⚙️ Manage offers, delivery time, delivery boys</summary>
-        <label>Offers (one per line)</label><textarea id="ao-${r.id}">${esc((r.offers || []).join("\n"))}</textarea>
-        <label>Food ready time (minutes)</label><input id="ap-${r.id}" type="number" value="${r.prep || 20}">
-        <label>Delivery travel time (minutes)</label><input id="ad-${r.id}" type="number" value="${r.dtime || 15}">
-        <button data-asave="${r.id}">Save offers and times</button><div class="mu" id="as-${r.id}" style="margin:4px 0 8px"></div>
-        <b>Delivery boys</b>
-        ${(r.boys || []).map(b => `<div class="mu">🛵 ${esc(b.n)} · ${esc(b.ph)} · login: ${esc(b.un || "-")}</div>`).join("") || `<div class="mu">None yet.</div>`}
-        <input id="bn-${r.id}" placeholder="Name" style="margin-top:8px"><input id="bp-${r.id}" type="tel" placeholder="Phone"><input id="bu-${r.id}" placeholder="Login username" autocapitalize="none"><input id="bw-${r.id}" placeholder="Password (6+)">
-        <button data-aboy="${r.id}">Add delivery boy</button><div class="err" id="be-${r.id}"></div></details></div>`).join("") || "No restaurants yet.";
-    document.querySelectorAll("[data-flat]").forEach(i => i.onchange = () => updateDoc(doc(db, "restaurants", i.dataset.flat), { flat: +i.value || 499 }).then(load));
-    document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => updateDoc(doc(db, "restaurants", b.dataset.act), { active: b.dataset.to === "1" }).then(load));
-    document.querySelectorAll("[data-nl]").forEach(b => b.onclick = async () => {
-      const id = b.dataset.nl, un = $("nu-" + id).value.trim().toLowerCase(), pw = $("np-" + id).value;
-      try { const uid = await mkUser(un, pw); await updateDoc(doc(db, "restaurants", id), { ownerUid: uid, username: un, mustChange: true }); load(); }
-      catch (e) { $("ne-" + id).textContent = errTxt(e); }
+    AO = os.docs.map(d => ({ id: d.id, ...d.data() }));
+    const S = {}; AO.forEach(o => { if (!isFinal(o)) return; const x = S[o.rid] || (S[o.rid] = { n: 0, s: 0 }); x.n++; x.s += o.total; });
+    AR = rs.docs.map(d => ({ id: d.id, ...d.data() }));
+    AR.forEach(r => { const x = S[r.id] || { n: 0, s: 0 }; r._n = x.n; r._s = x.s; r._f = fee(x.s, r.flat); });
+    renderList();
+  } catch (e) { $("list").textContent = "Could not load (" + (e.code || e.message) + ")."; }
+}
+function renderList() {
+  if (!$("tiles") || !$("list")) return;
+  const tf = AR.reduce((x, r) => x + r._f, 0), ts = AR.reduce((x, r) => x + r._s, 0), to = AR.reduce((x, r) => x + r._n, 0);
+  $("tiles").innerHTML = `<div class="tile"><b>${AR.length}</b><span>Restaurants</span></div><div class="tile"><b>${to}</b><span>Completed orders</span></div><div class="tile"><b>₹${ts}</b><span>Total sales</span></div><div class="tile"><b>₹${tf}</b><span>Platform fee</span></div>`;
+  const cnt = { all: AR.length, on: AR.filter(r => r.active !== false && r.open !== false).length, off: AR.filter(r => r.active !== false && r.open === false).length, sus: AR.filter(r => r.active === false).length };
+  $("sf").innerHTML = [["all", "All"], ["on", "🟢 Online"], ["off", "🔴 Offline"], ["sus", "⛔ Suspended"]].map(([k, l]) => `<button class="chip ${af === k ? "on" : ""}" data-f="${k}">${l} (${cnt[k]})</button>`).join("");
+  document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { af = b.dataset.f; renderList(); });
+  const t = aq.trim().toLowerCase();
+  let rows = AR.filter(r => (!t || (r.name + " " + r.id + " " + (r.username || "")).toLowerCase().includes(t)) &&
+    (af === "all" || (af === "on" && r.active !== false && r.open !== false) || (af === "off" && r.active !== false && r.open === false) || (af === "sus" && r.active === false)));
+  rows.sort((x, y) => asort === "name" ? x.name.localeCompare(y.name) : asort === "orders" ? y._n - x._n : y._s - x._s);
+  $("list").innerHTML = rows.map(r => `<div class="card"><div class="row"><b>${esc(r.name)}</b><span><span class="chip2 ${r.active === false ? "c-sus" : "c-on"}">${r.active === false ? "Suspended" : "Active"}</span><span class="chip2 ${r.open === false ? "c-off" : "c-on"}">${r.open === false ? "Offline" : "Online"}</span></span></div>
+    <div class="mu">/${esc(r.id)} · 👤 ${esc(r.username || "-")}</div>
+    <div class="stats" style="margin:8px 0"><div class="stat"><b>${r._n}</b><span>Orders</span></div><div class="stat"><b>₹${r._s}</b><span>Sales</span></div><div class="stat"><b>₹${r._f}</b><span>Fee${r._s > 10000 ? " (10%)" : ""}</span></div></div>
+    <div class="row"><button data-edit="${r.id}">✏️ Edit details</button><button data-act="${r.id}" data-to="${r.active === false ? 1 : 0}">${r.active === false ? "Activate" : "Suspend"}</button></div></div>`).join("") || `<div class="card mu">No restaurants found.</div>`;
+}
+async function adminEdit(id) {
+  const s = await getDoc(doc(db, "restaurants", id)); if (!s.exists()) return superDash();
+  const E = { id, ...s.data() }; E.boys = E.boys || [];
+  const v = x => esc(x ?? "");
+  app.innerHTML = `<div class="row"><button id="bk">‹ All restaurants</button><button id="sv" class="act">Save all</button></div>
+  <h1>${esc(E.name)}</h1><div class="mu">/${esc(id)} · login: ${esc(E.username || "-")}</div><div class="banner" id="sm0" style="display:none"></div>
+  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
+  <div class="sect">Offers</div><div class="card"><label>One offer per line</label><textarea id="e-off">${esc((E.offers || []).join("\n"))}</textarea></div>
+  <div class="sect">Delivery and timing</div><div class="card"><label>Delivery fee ₹</label><input id="e-fee" type="number" value="${E.fee ?? 0}"><label>Free delivery above ₹ (0 = never)</label><input id="e-free" type="number" value="${E.free ?? 0}">
+    <label>Food ready time (minutes)</label><input id="e-prep" type="number" value="${E.prep || 20}"><label>Delivery travel time (minutes)</label><input id="e-dt" type="number" value="${E.dtime || 15}">
+    <label>Home delivery area limit (km, 0 = no limit)</label><input id="e-rad" type="number" step="0.5" value="${E.radius || 0}"><label>Dine-in allowed within (meters, 0 = no check)</label><input id="e-dine" type="number" value="${Math.round((E.dineKm || 0) * 1000)}"></div>
+  <div class="sect">Restaurant location (needed for distance limits)</div><div class="card"><div class="row" style="gap:8px"><input id="e-lat" placeholder="Latitude" value="${E.lat ?? ""}" style="margin:0"><input id="e-lng" placeholder="Longitude" value="${E.lng ?? ""}" style="margin:0"></div>
+    <button id="e-loc" style="width:100%;margin-top:8px">📍 Use my current location (stand at the restaurant)</button></div>
+  <div class="sect">Payments and plan</div><div class="card"><label>UPI ID (e.g. name@okbank)</label><input id="e-upi" value="${v(E.upi)}" autocapitalize="none"><label>Monthly plan fee ₹ (10% of sales applies above ₹10,000)</label><input id="e-flat" type="number" value="${E.flat || 499}"></div>
+  <div class="sect">Loyalty</div><div class="card"><label>Every how many visits is one free (0 = off)</label><input id="e-ev" type="number" value="${(E.loyalty && E.loyalty.every) || 0}"><label>Reward (e.g. Free Gulab Jamun)</label><input id="e-er" value="${v(E.loyalty && E.loyalty.reward)}"></div>
+  <div class="sect">Delivery boys</div><div id="eb"></div>
+  <div class="card"><b>Add delivery boy</b><input id="b-n" placeholder="Name" style="margin-top:8px"><input id="b-p" type="tel" placeholder="Phone"><input id="b-u" placeholder="Login username" autocapitalize="none"><input id="b-w" placeholder="Password (6+)"><button data-addboy style="width:100%" id="b-add">Add delivery boy</button><div class="err" id="b-e"></div></div>
+  <div class="sect">Restaurant login</div><div class="card mu">Current username: <b>${esc(E.username || "-")}</b>. Forgot password? Create a new login.<input id="l-u" placeholder="New username" autocapitalize="none" style="margin-top:8px"><input id="l-p" placeholder="New temporary password"><button id="l-go" style="width:100%">Create new login</button><div class="err" id="l-e"></div></div>
+  <div class="sect">Orders</div><div class="card"><button id="ex" style="width:100%">⬇️ Export this restaurant's orders (${amonth || ym0()})</button><div class="mu" id="xr" style="margin-top:6px"></div></div>
+  <div class="sect">Danger zone</div><div class="card"><button class="danger" id="dl">🗑 Delete this restaurant</button><div class="mu" style="margin-top:6px">Removes the restaurant from the app. Past orders stay in the database.</div></div>`;
+  const flash = t => { const m = $("sm0"); m.style.display = "block"; m.textContent = t; m.scrollIntoView({ behavior: "smooth", block: "center" }); };
+  const drawEB = () => {
+    $("eb").innerHTML = E.boys.map((b, i) => `<div class="card row"><span>🛵 <b>${esc(b.n)}</b> · ${esc(b.ph)}<div class="mu">login: ${esc(b.un || "-")}</div></span><button data-rmb="${i}">Remove</button></div>`).join("") || `<div class="card mu">No delivery boys yet.</div>`;
+    document.querySelectorAll("[data-rmb]").forEach(b => b.onclick = async () => {
+      if (!confirm("Remove this delivery boy?")) return;
+      E.boys.splice(+b.dataset.rmb, 1);
+      await updateDoc(doc(db, "restaurants", id), { boys: E.boys, boyUids: E.boys.map(x => x.uid).filter(Boolean) }); drawEB();
     });
-    document.querySelectorAll("[data-asave]").forEach(b => b.onclick = async () => {
-      const id = b.dataset.asave;
-      try {
-        await updateDoc(doc(db, "restaurants", id), { offers: $("ao-" + id).value.split("\n").map(s => s.trim()).filter(Boolean), prep: Math.max(1, +$("ap-" + id).value || 20), dtime: Math.max(0, +$("ad-" + id).value || 15) });
-        $("as-" + id).textContent = "Saved ✓";
-      } catch (e) { $("as-" + id).textContent = "Could not save."; }
-    });
-    document.querySelectorAll("[data-aboy]").forEach(b => b.onclick = async () => {
-      const id = b.dataset.aboy, n = $("bn-" + id).value.trim(), ph = $("bp-" + id).value.trim(), un = $("bu-" + id).value.trim().toLowerCase(), pw = $("bw-" + id).value, er = $("be-" + id);
-      if (!n || !ph) { er.textContent = "Enter name and phone."; return; }
-      try {
-        const uid = await mkUser(un, pw), r = (await getDoc(doc(db, "restaurants", id))).data();
-        const boys = [...(r.boys || []), { n, ph, uid, un }];
-        await updateDoc(doc(db, "restaurants", id), { boys, boyUids: boys.map(x => x.uid).filter(Boolean) });
-        load();
-      } catch (e) { er.textContent = errTxt(e); }
-    });
-  } catch (e) { $("sum").textContent = "Could not load (" + (e.code || e.message) + ")."; }
+  };
+  drawEB();
+  $("bk").onclick = () => superDash();
+  $("e-loc").onclick = () => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { $("e-lat").value = p.coords.latitude.toFixed(6); $("e-lng").value = p.coords.longitude.toFixed(6); }, () => flash("Could not get location. Allow location access."), { enableHighAccuracy: true, timeout: 20000 }) : 0;
+  $("sv").onclick = async () => {
+    const g = k => $(k).value, num = (k, d = 0) => (+g(k)) || d;
+    const lat = g("e-lat").trim() === "" || !isFinite(+g("e-lat")) ? null : +g("e-lat"), lng = g("e-lng").trim() === "" || !isFinite(+g("e-lng")) ? null : +g("e-lng"), upi = g("e-upi").trim();
+    const data = { name: g("e-name").trim() || E.name, desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
+      fee: num("e-fee"), free: num("e-free"), prep: Math.max(1, num("e-prep", 20)), dtime: Math.max(0, num("e-dt", 15)), radius: Math.max(0, num("e-rad")), dineKm: Math.max(0, num("e-dine") / 1000),
+      lat, lng, cosLat: lat == null ? null : Math.cos(lat * Math.PI / 180), upi: /^[\w.\-]{2,}@[\w]{2,}$/.test(upi) ? upi : "", flat: num("e-flat", 499),
+      loyalty: { every: Math.max(0, Math.floor(num("e-ev"))), reward: g("e-er").trim() } };
+    try { await updateDoc(doc(db, "restaurants", id), data); flash("Saved ✓"); } catch (e) { flash("Could not save. Check login and rules."); }
+  };
+  $("b-add").onclick = async () => {
+    const n = $("b-n").value.trim(), ph = $("b-p").value.trim(), un = $("b-u").value.trim().toLowerCase(), pw = $("b-w").value, er = $("b-e");
+    if (!n || !ph) { er.textContent = "Enter name and phone."; return; }
+    try {
+      const uid = await mkUser(un, pw); E.boys.push({ n, ph, uid, un });
+      await updateDoc(doc(db, "restaurants", id), { boys: E.boys, boyUids: E.boys.map(x => x.uid).filter(Boolean) });
+      ["b-n", "b-p", "b-u", "b-w"].forEach(k => $(k).value = ""); er.textContent = ""; drawEB();
+    } catch (e) { E.boys.pop(); er.textContent = errTxt(e); }
+  };
+  $("l-go").onclick = async () => {
+    const un = $("l-u").value.trim().toLowerCase(), pw = $("l-p").value, er = $("l-e");
+    try { const uid = await mkUser(un, pw); await updateDoc(doc(db, "restaurants", id), { ownerUid: uid, username: un, mustChange: true }); er.textContent = ""; flash("New login created ✓ Give the new username and password to the restaurant."); }
+    catch (e) { er.textContent = errTxt(e); }
+  };
+  $("ex").onclick = async () => {
+    const ym = amonth || ym0();
+    try {
+      const q = await getDocs(query(collection(db, "orders"), where("rid", "==", id), where("month", "==", ym)));
+      const o = q.docs.map(d => ({ id: d.id, ...d.data() }));
+      if (!o.length) { $("xr").textContent = "No orders in this month."; return; }
+      download("orders-" + id + "-" + ym + ".csv", csvOf(o, { [id]: E.name })); $("xr").textContent = o.length + " orders exported.";
+    } catch (e) { $("xr").textContent = "Could not export."; }
+  };
+  $("dl").onclick = async () => {
+    const t = prompt('This permanently deletes "' + E.name + '". Type DELETE to confirm.');
+    if (t !== "DELETE") return;
+    try { await deleteDoc(doc(db, "restaurants", id)); superDash(); } catch (e) { flash("Could not delete."); }
+  };
 }
 
-/* ---------------- Restaurant ---------------- */
+/* ================= RESTAURANT ================= */
 async function startRest(u) {
   try {
     const s = await getDocs(query(collection(db, "restaurants"), where("ownerUid", "==", u.uid)));
-    if (s.empty) { const bq = await getDocs(query(collection(db, "restaurants"), where("boyUids", "array-contains", u.uid))); if (!bq.empty) return boyDash(u, bq.docs[0].data()); app.innerHTML = `<h1>No restaurant linked</h1><div class="card mu">This login is not linked to a restaurant. Contact the admin.</div><button id="out">Logout</button>`; $("out").onclick = () => signOut(auth); return; }
+    if (s.empty) {
+      const bq = await getDocs(query(collection(db, "restaurants"), where("boyUids", "array-contains", u.uid)));
+      if (!bq.empty) return boyDash(u, bq.docs[0].data());
+      app.innerHTML = `<h1>No restaurant linked</h1><div class="card mu">This login is not linked to a restaurant. Contact the admin.</div><button id="out">Logout</button>`; $("out").onclick = () => signOut(auth); return;
+    }
     rid = s.docs[0].id; R = s.docs[0].data();
     R.boys = R.boys || []; R.offers = R.offers || []; R.loyalty = R.loyalty || { every: 0, reward: "" }; R.menu = R.menu || [];
     R.mustChange ? forcePw() : dash();
@@ -137,69 +253,62 @@ function forcePw() {
   $("fgo").onclick = () => changePw("f", async () => { await updateDoc(doc(db, "restaurants", rid), { mustChange: false }); R.mustChange = false; dash(); });
 }
 function dash() {
-  const link = base + "?r=" + rid;
-  app.innerHTML = `<div class="row"><h1>${esc(R.name)}</h1><button id="out">Logout</button></div>
-  <div class="card mu">Customer link (WhatsApp / Instagram, opens Home delivery):<br><b style="word-break:break-all">${esc(link)}</b><br><br>Table QR link (opens Dine-in):<br><b style="word-break:break-all">${esc(link)}&amp;m=dinein</b></div>
+  const link = base + "?r=" + rid, kv = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
+  app.innerHTML = `<div class="rhead"><div class="row"><div><div style="opacity:.85;font-size:12px">Restaurant</div><div style="font-size:22px;font-weight:900">${esc(R.name)}</div></div><button class="ghost" id="out">Logout</button></div>
+    <div class="row" style="margin-top:12px;background:rgba(255,255,255,.2);border-radius:14px;padding:10px 12px"><div><b id="opl"></b><div style="font-size:12px;opacity:.92" id="ops"></div></div><label class="tg"><input type="checkbox" id="opn" ${R.open === false ? "" : "checked"}><i></i></label></div></div>
   <div id="snd"></div>
-  <div class="card"><div id="mon"></div><button id="msb" style="margin-top:8px">Show this month's sales and fee</button><div id="msr" class="mu" style="margin-top:6px"></div></div>
-  <h3>Orders <span class="mu" style="font-weight:400">(today and yesterday)</span></h3><div class="tabs" id="otabs"></div><div id="orders"></div>
-  <h3>Table QR codes</h3><div class="card"><label>Number of tables</label><input id="qn" type="number" min="1" max="100" value="10">
-    <button class="big" id="qg">Generate QR codes</button><div class="mu" id="qm" style="margin-top:6px">One QR per table. Customers scan it and the table number fills in automatically.</div></div><div id="qrsheet"></div>
-  <h3>Restaurant info</h3><div class="card">
-    <label>Name</label><input id="rn" value="${esc(R.name)}">
-    <label>Description (customers see this)</label><textarea id="rdesc">${esc(R.desc || "")}</textarea>
-    <label>Offers (one per line)</label><textarea id="roff">${esc(R.offers.join("\n"))}</textarea>
-    <label>Restaurant phone / WhatsApp (with 91)</label><input id="rwa" value="${esc(R.wa || "")}">
-    <label>Delivery fee ₹</label><input id="rfee" type="number" value="${R.fee || 0}">
-    <label>Free delivery above ₹ (0 = never)</label><input id="rfree" type="number" value="${R.free || 0}"><label>Usual food ready time (minutes)</label><input id="rprep" type="number" value="${R.prep || 20}"><label>Delivery travel time (minutes)</label><input id="rdt" type="number" value="${R.dtime || 15}">
-    <label>UPI ID for payments (e.g. name@okbank)</label><input id="rupi" value="${esc(R.upi || "")}" autocapitalize="none">
-    <label>Home delivery area limit (km, 0 = no limit)</label><input id="rrad" type="number" step="0.5" value="${R.radius || 0}">
-    <label>Dine-in allowed within (meters, 0 = no check)</label><input id="rdine" type="number" value="${Math.round((R.dineKm || 0) * 1000)}">
-    <button id="setloc" style="width:100%">📍 Set restaurant location (stand inside the restaurant)</button>
-    <div class="mu" id="locs" style="margin-top:6px">${R.lat != null ? "Location set ✓" : "Location not set. The distance limits work only after you set it."}</div></div>
-  <h3>Loyalty offer</h3><div class="card">
-    <label>Every how many visits is one free (e.g. 5 = 4 paid visits, 5th free; 0 = off)</label><input id="rev" type="number" value="${R.loyalty.every || 0}">
-    <label>Reward (e.g. Free Gulab Jamun)</label><input id="rrw" value="${esc(R.loyalty.reward || "")}"></div>
-  <h3>Delivery boys</h3><div id="boys"></div><button id="addb">+ Add delivery boy</button>
-  <h3>Menu</h3><div id="menu"></div><button id="add">+ Add item</button>
-  <button class="big" id="save" style="margin-top:12px">Save all</button><div class="mu" id="sm"></div>
-  <h3>Change password</h3><div class="card">${pwHTML("d")}</div>`;
+  <div class="tabs"><button class="on" id="t-orders">🔔 Orders</button><button id="t-menu">🍽️ Menu</button><button id="t-more">⚙️ More</button></div>
+  <div id="pn-orders"><div class="card" id="mon"></div><div class="tabs" id="otabs"></div><div id="orders"></div></div>
+  <div id="pn-menu" class="hide"><div class="card mu">Edit items, prices, veg / non-veg and stock. Tap <b>Save menu</b> to show changes to customers.</div><div id="menu"></div>
+    <button id="add" style="width:100%">+ Add item</button><button class="big" id="save" style="margin-top:12px">Save menu</button><div class="mu" id="sm" style="margin-top:6px"></div></div>
+  <div id="pn-more" class="hide">
+    <div class="sect">Your links</div><div class="card mu">Customer link (WhatsApp / Instagram):<br><b style="word-break:break-all">${esc(link)}</b><br><br>Table QR link (Dine-in):<br><b style="word-break:break-all">${esc(link)}&amp;m=dinein</b></div>
+    <div class="sect">Table QR codes</div><div class="card"><label>Number of tables</label><input id="qn" type="number" min="1" max="100" value="10"><button class="big" id="qg">Generate QR codes</button><div class="mu" id="qm" style="margin-top:6px">One QR per table. The table number fills in automatically when customers scan.</div></div><div id="qrsheet"></div>
+    <div class="sect">Reports</div><div class="card"><label>Month</label><input type="month" id="xm" value="${ym0()}"><button id="xb" style="width:100%">⬇️ Export orders CSV</button><div class="mu" id="xr" style="margin:6px 0"></div>
+      <button id="msb" style="width:100%">Show this month's sales and platform fee</button><div class="mu" id="msr" style="margin-top:6px"></div></div>
+    <div class="sect">Restaurant details (set by ApnaDish admin)</div><div class="card">
+      ${kv("📞 Phone", esc(R.wa || "-"))}${kv("🛵 Delivery fee", R.fee === 0 ? "Free" : "₹" + (R.fee || 0))}${kv("🎁 Free delivery above", R.free ? "₹" + R.free : "-")}
+      ${kv("⏱ Food ready time", (R.prep || 20) + " min")}${kv("🛵 Delivery time", (R.dtime || 15) + " min")}${kv("📍 Delivery area", R.radius ? R.radius + " km" : "No limit")}
+      ${kv("💳 UPI ID", esc(R.upi || "-"))}${kv("⭐ Loyalty", R.loyalty.every >= 2 ? "Every " + R.loyalty.every + "th visit: " + esc(R.loyalty.reward || "") : "Off")}
+      ${kv("🎉 Offers", R.offers.length ? R.offers.map(esc).join("<br>") : "-")}${kv("🛵 Delivery boys", R.boys.length ? R.boys.map(b => esc(b.n)).join(", ") : "None")}
+      <div class="mu" style="margin-top:8px">To change these, contact the ApnaDish admin.</div></div>
+    <div class="sect">Account</div><div class="card"><b>Change password</b>${pwHTML("d")}</div></div>`;
+  const setOpen = () => { $("opl").textContent = R.open === false ? "🔴 Offline" : "🟢 Online"; $("ops").textContent = R.open === false ? "Customers cannot place orders" : "Accepting orders"; };
+  setOpen();
+  $("opn").onchange = async e => {
+    const on = e.target.checked;
+    try { await updateDoc(doc(db, "restaurants", rid), { open: on }); R.open = on; setOpen(); } catch (er) { e.target.checked = !on; $("ops").textContent = "Could not change. Check internet."; }
+  };
   $("out").onclick = () => signOut(auth); $("dgo").onclick = () => changePw("d");
+  ["orders", "menu", "more"].forEach(k => $("t-" + k).onclick = () => ["orders", "menu", "more"].forEach(j => { $("pn-" + j).classList.toggle("hide", j !== k); $("t-" + j).classList.toggle("on", j === k); }));
+  drawMenu(); $("qg").onclick = genQR;
+  $("add").onclick = () => { readMenu(); R.menu.push({ n: "New item", p: 100, d: "", v: true, a: true }); drawMenu(); };
+  $("save").onclick = async () => {
+    readMenu();
+    try { await updateDoc(doc(db, "restaurants", rid), { menu: R.menu }); $("sm").textContent = "Saved ✓"; } catch (e) { $("sm").textContent = "Could not save. Check login and rules."; }
+  };
+  $("xb").onclick = async () => {
+    const ym = $("xm").value || ym0(); $("xr").textContent = "Preparing…";
+    try {
+      const q = await getDocs(query(collection(db, "orders"), where("rid", "==", rid), where("month", "==", ym)));
+      const o = q.docs.map(d => ({ id: d.id, ...d.data() }));
+      if (!o.length) { $("xr").textContent = "No orders in this month."; return; }
+      download("orders-" + rid + "-" + ym + ".csv", csvOf(o, { [rid]: R.name })); $("xr").textContent = o.length + " orders exported.";
+    } catch (e) { $("xr").textContent = "Could not export."; }
+  };
   $("msb").onclick = async () => {
     $("msr").textContent = "Loading…";
     try {
-      const s = await getDocs(query(collection(db, "orders"), where("rid", "==", rid), where("month", "==", dayStr().slice(0, 7))));
+      const s = await getDocs(query(collection(db, "orders"), where("rid", "==", rid), where("month", "==", ym0())));
       const sales = s.docs.map(d => d.data()).filter(isFinal).reduce((x, o) => x + o.total, 0);
       $("msr").innerHTML = `This month: <b>₹${sales}</b> · Platform fee: <b>₹${fee(sales, R.flat)}</b> (${sales > 10000 ? "10% of sales" : "monthly plan"})`;
     } catch (e) { $("msr").textContent = "Could not load."; }
   };
-  drawBoys(); drawMenu(); $("qg").onclick = genQR;
-  $("setloc").onclick = () => {
-    $("locs").textContent = "Getting location…";
-    navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => {
-      R.lat = p.coords.latitude; R.lng = p.coords.longitude; R.cosLat = Math.cos(R.lat * Math.PI / 180);
-      $("locs").textContent = "Location captured ✓ (accuracy about " + Math.round(p.coords.accuracy) + " m). Tap Save all to keep it.";
-    }, () => { $("locs").textContent = "Could not get location. Allow location access and try again."; }, { enableHighAccuracy: true, timeout: 20000 }) : ($("locs").textContent = "Location is not supported on this device.");
-  };
-  $("addb").onclick = () => { readBoys(); R.boys.push({ n: "", ph: "" }); drawBoys(); };
-  $("add").onclick = () => { readMenu(); R.menu.push({ n: "New item", p: 100, d: "", v: true }); drawMenu(); };
-  $("save").onclick = async () => {
-    readMenu(); readBoys();
-    R.name = $("rn").value; R.desc = $("rdesc").value; R.offers = $("roff").value.split("\n").map(s => s.trim()).filter(Boolean);
-    R.wa = $("rwa").value; R.fee = +$("rfee").value || 0; R.free = +$("rfree").value || 0; R.prep = Math.max(1, +$("rprep").value || 20); R.dtime = Math.max(0, +$("rdt").value || 15); R.upi = /^[\w.\-]{2,}@[\w]{2,}$/.test($("rupi").value.trim()) ? $("rupi").value.trim() : ""; R.radius = Math.max(0, +$("rrad").value || 0); R.dineKm = Math.max(0, (+$("rdine").value || 0) / 1000);
-    R.loyalty = { every: Math.max(0, Math.floor(+$("rev").value || 0)), reward: $("rrw").value.trim() };
-    R.boys = R.boys.filter(b => b.n.trim() && b.ph.trim()); R.boyUids = R.boys.map(b => b.uid).filter(Boolean);
-    try {
-      await updateDoc(doc(db, "restaurants", rid), { name: R.name, desc: R.desc, offers: R.offers, wa: R.wa, fee: R.fee, free: R.free, prep: R.prep, dtime: R.dtime, upi: R.upi, radius: R.radius, dineKm: R.dineKm, lat: R.lat ?? null, lng: R.lng ?? null, cosLat: R.cosLat ?? null, loyalty: R.loyalty, boys: R.boys, boyUids: R.boyUids, menu: R.menu });
-      $("sm").textContent = "Saved ✓"; drawBoys();
-    } catch (e) { $("sm").textContent = "Could not save. Check login and rules."; }
-  };
   first = true;
   unsub = onSnapshot(query(collection(db, "orders"), where("rid", "==", rid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
-    if (!first && s.docChanges().some(c => c.type === "added")) beep();
     first = false;
-    const list = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 9e12) - (a.createdAt?.seconds || 9e12));
-    ORD = list; showOrders();
+    ORD = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 9e12) - (a.createdAt?.seconds || 9e12));
+    showOrders();
   });
 }
 function showOrders() {
@@ -207,8 +316,9 @@ function showOrders() {
   const cnt = { new: 0, act: 0, done: 0 }; ORD.forEach(o => cnt[g(o)]++);
   if (OF === null) OF = cnt.new ? "new" : cnt.act ? "act" : "new";
   alarm(cnt.new, "new order(s)");
+  $("t-orders").textContent = "🔔 Orders" + (cnt.new ? " (" + cnt.new + ")" : "");
   const sales = ORD.filter(o => isFinal(o) && o.day === dayStr()).reduce((x, o) => x + o.total, 0);
-  $("mon").innerHTML = `<div class="stats"><div class="stat"><b>${cnt.new}</b><span>New</span></div><div class="stat"><b>${cnt.act}</b><span>Active</span></div><div class="stat"><b>₹${sales}</b><span>Today's sales</span></div></div>`;
+  $("mon").innerHTML = `<div class="stats" style="margin:0"><div class="stat"><b>${cnt.new}</b><span>New</span></div><div class="stat"><b>${cnt.act}</b><span>Active</span></div><div class="stat"><b>₹${sales}</b><span>Today's sales</span></div></div>`;
   $("otabs").innerHTML = [["new", "🔔 New"], ["act", "🍳 Active"], ["done", "✅ Done"]].map(([k, l]) => `<button class="${OF === k ? "on" : ""}" data-of="${k}">${l} (${cnt[k]})</button>`).join("");
   let list = ORD.filter(o => g(o) === OF); if (OF !== "done") list = list.slice().reverse();
   $("orders").innerHTML = list.length ? list.map(card).join("") : `<div class="card mu">No ${OF === "new" ? "new" : OF === "act" ? "active" : "completed"} orders.</div>`;
@@ -226,7 +336,8 @@ function showOrders() {
   document.querySelectorAll("[data-odel]").forEach(b => b.onclick = () => { if (confirm("Delete this cancelled order permanently?")) deleteDoc(doc(db, "orders", b.dataset.odel)); });
   document.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { updateDoc(doc(db, "restaurants", rid), { blocked: arrayUnion(b.dataset.blk) }); b.textContent = "Blocked"; });
   document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = () => {
-    const b = sel.value === "" ? null : R.boys[+sel.value]; updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null, boyAck: false });
+    const b = sel.value === "" ? null : R.boys[+sel.value];
+    updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null, boyAck: false });
   });
 }
 function card(o) {
@@ -240,8 +351,8 @@ function card(o) {
   ${o.redeem ? `<div class="banner">🎁 FREE REWARD: ${esc(o.reward)}</div>` : ""}
   <div class="row"><span>👤 <b>${esc(o.cname || o.name || "")}</b>${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.addr)}</div>` : `<div class="mu">📱 ${esc(o.phone)}</div>`}</span>${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}</div>
   <div style="margin-top:8px">${sel}</div>
-  ${s === "pending" ? `<div class="row" style="margin-top:8px"><span class="mu">⏱ Food ready in</span><select id="eta-${o.id}" style="width:auto;margin:0">${[...new Set([10, 15, 20, 25, 30, 40, 45, 60, R.prep || 20])].sort((x, y) => x - y).map(m => `<option value="${m}" ${m === (R.prep || 20) ? "selected" : ""}>${m} min</option>`).join("")}</select></div>` : ""}
   ${o.boy && open ? `<div class="mu">${o.boyAck ? "✅ Accepted by " + esc(o.boy.n) : "⏳ Waiting for " + esc(o.boy.n) + " to accept"}</div>` : ""}
+  ${s === "pending" ? `<div class="row" style="margin-top:8px"><span class="mu">⏱ Food ready in</span><select id="eta-${o.id}" style="width:auto;margin:0">${[...new Set([10, 15, 20, 25, 30, 40, 45, 60, R.prep || 20])].sort((x, y) => x - y).map(m => `<option value="${m}" ${m === (R.prep || 20) ? "selected" : ""}>${m} min</option>`).join("")}</select></div>` : ""}
   ${o.loc && o.mode === "delivery" ? `<a class="btn" style="margin-top:6px" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${o.loc.lat},${o.loc.lng}">📍 Customer location</a>` : ""}
   <div class="row tot" style="margin-top:8px"><b>₹${o.total}</b>${nx ? `<button class="act" data-adv="${o.id}" data-next="${nx}">${ACT[nx]}</button>` : (s === "cancelled" ? `<span class="mu">Cancelled</span>` : `<span class="mu">Completed ✓</span>`)}</div>
   ${o.pay === "UPI" && !o.paid && s !== "cancelled" ? `<div style="margin-top:8px"><button data-paid="${o.id}">💳 Mark UPI payment received</button></div>` : ""}
@@ -249,65 +360,36 @@ function card(o) {
   ${s === "cancelled" ? `<div style="margin-top:8px"><button data-odel="${o.id}">Delete</button></div>` : ""}</div>`;
 }
 function drawMenu() {
-  $("menu").innerHTML = R.menu.map((m, i) => `<div class="card row"><input class="mn" value="${esc(m.n)}" style="flex:1;margin:0"><select class="mv" style="width:96px;margin:0"><option value="1" ${m.v === false ? "" : "selected"}>🟢 Veg</option><option value="0" ${m.v === false ? "selected" : ""}>🔴 Non-veg</option></select><input class="mp" type="number" value="${m.p}" style="width:76px;margin:0"><button data-del="${i}">×</button></div>`).join("");
+  $("menu").innerHTML = R.menu.map((m, i) => `<div class="card"><div class="row" style="gap:8px"><input class="mn" value="${esc(m.n)}" style="flex:1;margin:0"><input class="mp" type="number" value="${m.p}" style="width:84px;margin:0"></div>
+    <div class="row" style="margin-top:10px"><select class="mv" style="width:auto;margin:0"><option value="1" ${m.v === false ? "" : "selected"}>🟢 Veg</option><option value="0" ${m.v === false ? "selected" : ""}>🔴 Non-veg</option></select>
+      <span class="row" style="gap:8px"><span class="mu">In stock</span><label class="tg"><input class="ma" type="checkbox" ${m.a === false ? "" : "checked"}><i></i></label></span><button data-del="${i}">🗑</button></div></div>`).join("") || `<div class="card mu">No items yet.</div>`;
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { readMenu(); R.menu.splice(+b.dataset.del, 1); drawMenu(); });
 }
 function readMenu() {
-  const n = [...document.querySelectorAll(".mn")], p = [...document.querySelectorAll(".mp")], v = [...document.querySelectorAll(".mv")];
-  R.menu = R.menu.map((m, i) => n[i] ? { ...m, n: n[i].value, p: +p[i].value || 0, v: v[i].value === "1" } : m);
+  const n = [...document.querySelectorAll(".mn")], p = [...document.querySelectorAll(".mp")], v = [...document.querySelectorAll(".mv")], a = [...document.querySelectorAll(".ma")];
+  R.menu = R.menu.map((m, i) => n[i] ? { ...m, n: n[i].value, p: +p[i].value || 0, v: v[i].value === "1", a: a[i].checked } : m);
 }
-function drawBoys() {
-  $("boys").innerHTML = R.boys.map((b, i) => `<div class="card"><div class="row"><input class="bn" placeholder="Name" value="${esc(b.n)}" style="flex:1;margin:0"><input class="bp" type="tel" placeholder="Phone" value="${esc(b.ph)}" style="width:130px;margin:0"><button data-delb="${i}">×</button></div>
-    ${b.uid ? `<div class="mu" style="margin-top:6px">🔑 Login username: <b>${esc(b.un)}</b></div>`
-      : `<div class="mu" style="margin-top:6px">Create a login for this delivery boy:</div><div class="row"><input id="bu${i}" placeholder="Username" autocapitalize="none" style="margin:0"><input id="bw${i}" placeholder="Password (6+)" style="margin:0"><button data-mkb="${i}">Create</button></div><div class="err" id="be${i}"></div>`}</div>`).join("");
-  document.querySelectorAll("[data-delb]").forEach(b => b.onclick = () => { readBoys(); R.boys.splice(+b.dataset.delb, 1); drawBoys(); });
-  document.querySelectorAll("[data-mkb]").forEach(b => b.onclick = async () => {
-    const i = +b.dataset.mkb; readBoys();
-    const un = $("bu" + i).value.trim().toLowerCase(), pw = $("bw" + i).value;
-    if (!R.boys[i].n.trim() || !R.boys[i].ph.trim()) { $("be" + i).textContent = "Enter name and phone first."; return; }
-    try {
-      const uid = await mkUser(un, pw);
-      R.boys[i].uid = uid; R.boys[i].un = un; R.boyUids = R.boys.map(x => x.uid).filter(Boolean);
-      await updateDoc(doc(db, "restaurants", rid), { boys: R.boys, boyUids: R.boyUids });
-      drawBoys();
-    } catch (e) { $("be" + i).textContent = errTxt(e); }
-  });
+/* ---------------- Table QR codes ---------------- */
+function loadQR() {
+  if (window.QRCode) return Promise.resolve();
+  return new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
 }
-function readBoys() {
-  const n = [...document.querySelectorAll(".bn")], p = [...document.querySelectorAll(".bp")];
-  R.boys = R.boys.map((b, i) => n[i] ? { ...b, n: n[i].value, ph: p[i].value } : b);
-}
-/* ---------------- Sound + live location helpers ---------------- */
-function sndUI(n, what) {
-  const el = $("snd"); if (!el) return;
-  const red = "background:rgba(224,49,49,.15);color:#e03131";
-  if (!isOn()) {
-    el.innerHTML = `<button class="big" id="sndon" style="margin-bottom:10px">🔔 Tap to turn ON order sound</button>${n ? `<div class="banner" style="${red}">${n} ${what} waiting. Sound is OFF!</div>` : ""}`;
-    $("sndon").onclick = async () => { if (await enableSound()) ring(n > 0); sndUI(n, what); };
-    return;
+async function genQR() {
+  const n = Math.max(1, Math.min(100, Math.floor(+$("qn").value || 0)));
+  $("qm").textContent = "Generating…";
+  try { await loadQR(); } catch (e) { $("qm").textContent = "Could not load the QR library. Check your internet."; return; }
+  $("qrsheet").innerHTML = `<div class="row noprint" style="margin:10px 0"><b>${n} QR codes</b><button id="qp">🖨 Print / Save as PDF</button></div><div class="qgrid" id="qgrid"></div>`;
+  for (let t = 1; t <= n; t++) {
+    const cell2 = document.createElement("div"); cell2.className = "qrc";
+    cell2.innerHTML = `<div class="qn">${esc(R.name)}</div><div class="qb"></div><div class="qt">Table ${t}</div><div class="qs">Scan to order</div>`;
+    $("qgrid").appendChild(cell2);
+    new QRCode(cell2.querySelector(".qb"), { text: base + "?r=" + rid + "&m=dinein&t=" + t, width: 170, height: 170, correctLevel: QRCode.CorrectLevel.M });
   }
-  el.innerHTML = n ? `<div class="banner" style="${red}">🔔 ${n} ${what} waiting! <button id="sndmute" style="margin-left:6px">Silence 1 min</button></div>` : `<div class="banner">🔔 Sound ON · screen stays awake</div>`;
-  const m = $("sndmute"); if (m) m.onclick = () => silence(60000);
+  $("qp").onclick = () => window.print();
+  $("qm").textContent = "Ready. Tap Print, then choose Save as PDF or print directly.";
 }
-function alarm(n, what) { ring(n > 0); sndUI(n, what); }
-let watchId = null, lastW = { t: 0, lat: 0, lng: 0 }, trackIds = [];
-const dist = (a, b, c, d) => { const p = Math.PI / 180, x = (c - a) * p, y = (d - b) * p * Math.cos(a * p); return Math.sqrt(x * x + y * y) * 6371000; };
-function syncTracking(ids) {
-  trackIds = ids;
-  if (ids.length && watchId === null && navigator.geolocation) {
-    watchId = navigator.geolocation.watchPosition(onPos, () => { const g = $("gps"); if (g) g.textContent = "⚠️ Please allow location access so the customer can track you."; }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
-  }
-  if (!ids.length && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; const g = $("gps"); if (g) g.textContent = ""; }
-}
-function onPos(p) {
-  const la = p.coords.latitude, lo = p.coords.longitude, now = Date.now(), dt = now - lastW.t;
-  if (dt < 15000) return;
-  if (dt < 30000 && dist(lastW.lat, lastW.lng, la, lo) < 30) return;   // standing still: update every 30s, moving: every 15s
-  lastW = { t: now, lat: la, lng: lo };
-  trackIds.forEach(id => setDoc(doc(db, "tracking", id), { lat: la, lng: lo, ts: serverTimestamp(), boyUid: auth.currentUser ? auth.currentUser.uid : "" }).catch(() => {}));
-  const g = $("gps"); if (g) g.textContent = "📡 Sharing live location · " + new Date().toLocaleTimeString("en-IN");
-}
-/* ---------------- Delivery boy ---------------- */
+
+/* ================= DELIVERY BOY ================= */
 function boyCard(o) {
   const st = sOf(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10);
   const nav = o.loc ? `https://www.google.com/maps/dir/?api=1&destination=${o.loc.lat},${o.loc.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addr || "")}`;
@@ -337,32 +419,8 @@ function boyDash(u, rest) {
       try { await updateDoc(doc(db, "orders", id), { status: "delivered", otpTry: v }); deleteDoc(doc(db, "tracking", id)).catch(() => {}); }
       catch (e) { er.textContent = "Wrong OTP. Ask the customer again."; b.disabled = false; }
     });
-    document.querySelectorAll("[data-bs]").forEach(b => b.onclick = async () => {
-      await updateDoc(doc(db, "orders", b.dataset.bs), { status: b.dataset.to });
-      if (b.dataset.to === "delivered") deleteDoc(doc(db, "tracking", b.dataset.bs)).catch(() => {});
-    });
+    document.querySelectorAll("[data-bs]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.bs), { status: b.dataset.to }));
     alarm(list.filter(o => !o.boyAck).length, "delivery request(s)");
     syncTracking(list.filter(o => sOf(o) === "out_for_delivery").map(o => o.id));
   }, () => {});
-}
-function beep() {}
-
-/* ---------------- Table QR codes ---------------- */
-function loadQR() {
-  if (window.QRCode) return Promise.resolve();
-  return new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
-}
-async function genQR() {
-  const n = Math.max(1, Math.min(100, Math.floor(+$("qn").value || 0)));
-  $("qm").textContent = "Generating…";
-  try { await loadQR(); } catch (e) { $("qm").textContent = "Could not load the QR library. Check your internet."; return; }
-  $("qrsheet").innerHTML = `<div class="row noprint" style="margin:10px 0"><b>${n} QR codes</b><button id="qp">🖨 Print / Save as PDF</button></div><div class="qgrid" id="qgrid"></div>`;
-  for (let t = 1; t <= n; t++) {
-    const cell = document.createElement("div"); cell.className = "qrc";
-    cell.innerHTML = `<div class="qn">${esc(R.name)}</div><div class="qb"></div><div class="qt">Table ${t}</div><div class="qs">Scan to order</div>`;
-    $("qgrid").appendChild(cell);
-    new QRCode(cell.querySelector(".qb"), { text: base + "?r=" + rid + "&m=dinein&t=" + t, width: 170, height: 170, correctLevel: QRCode.CorrectLevel.M });
-  }
-  $("qp").onclick = () => window.print();
-  $("qm").textContent = "Ready. Tap Print, then choose Save as PDF or print directly.";
 }

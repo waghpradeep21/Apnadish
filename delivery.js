@@ -47,12 +47,12 @@ function head() {
   <div class="ctabs">${[["all", "All"], ["offers", "🎉 Offers"], ["fast", "⚡ Fast"], ["free", "🛵 Free delivery"]].map(([k, l]) => `<button class="ct ${cat === k ? "on" : ""}" data-a="cat" data-c="${k}">${l}</button>`).join("")}</div></div>`;
 }
 const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}"><span class="em">${remo(r)}</span><div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
-  <b>${esc(r.name)}</b><div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins</div><div class="mu dl">${esc((r.menu || []).slice(0, 2).map(m => m.n).join(", "))}</div></a>`;
+  <b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins</div><div class="mu dl">${esc((r.menu || []).slice(0, 2).map(m => m.n).join(", "))}</div></a>`;
 const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}"><span style="font-size:36px">${remo(r)}</span></div>
-  <div class="rb"><b>${esc(r.name)}</b><div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
+  <div class="rb"><b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
   <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div>${(r.offers || []).slice(0, 2).map(x => `<div class="of">🎉 ${esc(x)}</div>`).join("")}</div></a>`;
 function feedFood() {
-  const rs = filtered();
+  const rs = filtered().slice().sort((a, b) => (a.open === false) - (b.open === false));
   return `${dealsHTML(rs)}${reorderRow()}
   ${rs.length ? `<h3>Top picks near you</h3><div class="hscroll">${rs.slice(0, 8).map(pcard).join("")}</div>` : ""}
   <h3>What's on your mind?</h3><div class="hscroll">${CATS.map(c => `<button class="cat ${kw === c[0] ? "on" : ""}" data-a="kw" data-k="${c[0]}"><div class="cimg">${c[1]}</div>${c[0]}</button>`).join("")}</div>
