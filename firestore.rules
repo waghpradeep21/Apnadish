@@ -23,13 +23,21 @@ service cloud.firestore {
     function isOwner(rid) {
       return request.auth != null && rest(rid).ownerUid == request.auth.uid;
     }
+    match /settings/{s} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /banners/{banner} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
     match /restaurants/{r} {
       allow read: if true;
       allow create, delete: if isAdmin();
       allow update: if isAdmin() || (request.auth != null
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['name','desc','offers','wa','fee','free','prep','dtime','upi','lat','lng','cosLat','radius','dineKm','loyalty','boys','boyUids','menu','blocked','mustChange']));
+             .hasOnly(['menu','open','blocked','mustChange']));
     }
     match /orders/{o} {
       allow create: if request.auth != null
@@ -40,6 +48,7 @@ service cloud.firestore {
                     && request.resource.data.items.size() > 0
                     && request.resource.data.items.size() <= 30
                     && rest(request.resource.data.rid).get('active', true) != false
+                    && rest(request.resource.data.rid).get('open', true) != false
                     && !(request.auth.uid in rest(request.resource.data.rid).get('blocked', []))
                     && geoOk(request.resource.data.rid, request.resource.data);
       allow get, list: if isAdmin()

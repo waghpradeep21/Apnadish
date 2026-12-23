@@ -1,4 +1,4 @@
-import { db, auth, esc, sOf, isFinal, isOpen, next, stepName, fee, isGoogle, dayStr } from "./firebase.js";
+import { db, auth, esc, sOf, isFinal, isOpen, next, stepName, commission, itemSales, isGoogle, dayStr } from "./firebase.js";
 import { firebaseConfig, ADMIN_EMAIL, USER_DOMAIN } from "./firebase-config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -10,6 +10,7 @@ const sauth = getAuth(initializeApp(firebaseConfig, "sec"));   // second auth, o
 const toEmail = s => { s = s.trim().toLowerCase(); return s.includes("@") ? s : s + "@" + USER_DOMAIN; };
 const base = location.origin + location.pathname.replace(/[^/]*$/, "");
 let unsub = null, first = true, rid = null, R = null, ORD = [], OF = null;
+let PLAT = { pfBelow: 150, pfPct: 5, commission: 15 };
 let AR = [], AO = [], af = "all", aq = "", asort = "sales", amonth = "";
 const ACT = { confirmed: "✅ Accept order", preparing: "👨‍🍳 Start preparing", out_for_delivery: "🛵 Out for delivery", delivered: "📦 Mark delivered", served: "🍽️ Mark served" };
 const ym0 = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
@@ -48,12 +49,12 @@ const errTxt = e => e.code === "auth/email-already-in-use" ? "Username already t
 /* ---------------- CSV ---------------- */
 const cell = v => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
 function csvOf(orders, names) {
-  const head = ["Date", "Time", "Order ID", "Restaurant", "Type", "Table", "Status", "Customer", "Phone", "Address", "Items", "Item total", "Delivery fee", "Total", "Payment", "UPI paid", "Delivery boy", "Free reward"];
+  const head = ["Date", "Time", "Order ID", "Restaurant", "Type", "Table", "Status", "Customer", "Phone", "Address", "Items", "Item total", "Delivery fee", "Platform fee", "Total", "Payment", "UPI paid", "Delivery boy", "Free reward"];
   const rows = orders.slice().sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)).map(o => {
     const d = o.createdAt ? new Date(o.createdAt.seconds * 1000) : null;
     return [d ? d.toLocaleDateString("en-IN") : (o.day || ""), d ? d.toLocaleTimeString("en-IN") : "", o.id.slice(0, 6).toUpperCase(), names[o.rid] || o.rname || o.rid,
       o.mode === "delivery" ? "Delivery" : "Dine-in", o.table || "", stepName(o), o.name || o.cname || "", o.phone || "", o.mode === "delivery" ? (o.addr || "") : "",
-      (o.items || []).map(x => x.q + " x " + x.n).join("; "), o.sub ?? "", o.fee ?? "", o.total, o.pay || "", o.pay === "UPI" ? (o.paid ? "Yes" : "No") : "", o.boy ? o.boy.n : "", o.redeem ? o.reward : ""].map(cell).join(",");
+      (o.items || []).map(x => x.q + " x " + x.n).join("; "), o.sub ?? "", o.fee ?? "", o.pf ?? "", o.total, o.pay || "", o.pay === "UPI" ? (o.paid ? "Yes" : "No") : "", o.boy ? o.boy.n : "", o.redeem ? o.reward : ""].map(cell).join(",");
   });
   return [head.map(cell).join(","), ...rows].join("\r\n");
 }
@@ -106,14 +107,38 @@ function superDash() {
   <input id="sq" placeholder="🔍 Search restaurant, link id or username" value="${esc(aq)}">
   <div class="row" style="margin-bottom:8px"><div class="chips" id="sf" style="padding:0"></div><select id="ss" style="width:auto;margin:0"><option value="sales">Top sales</option><option value="orders">Most orders</option><option value="name">Name A-Z</option></select></div>
   <div id="list"><div class="mu">Loading…</div></div>
+  <details class="card" open><summary><b>🖼️ Customer home banner management</b></summary>
+    <div class="mu" style="margin:4px 0 10px">Add or edit promotional banners shown below the customer search bar. Changes sync live to the ApnaDish customer app.</div>
+    <input id="bn-id" type="hidden"><label>Banner title</label><input id="bn-title" placeholder="30% OFF ON BIRYANI">
+    <label>Subtitle</label><input id="bn-sub" placeholder="Delicious food, delivered fresh!">
+    <label>Banner image URL (https image)</label><input id="bn-img" placeholder="https://...">
+    <label>Small tag</label><input id="bn-tag" placeholder="HOT DEAL">
+    <label>Button text</label><input id="bn-btn" placeholder="ORDER NOW">
+    <label>Click action</label><select id="bn-type"><option value="none">No action</option><option value="restaurant">Open restaurant</option><option value="category">Open food category</option><option value="url">Open website URL</option></select>
+    <label>Restaurant ID (for restaurant action)</label><input id="bn-rid" placeholder="restaurant link ID">
+    <label>Category (for category action; e.g. Biryani, Shawarma, Pizza)</label><input id="bn-cat" placeholder="Biryani">
+    <label>Website URL (for website action)</label><input id="bn-url" placeholder="https://...">
+    <div class="row"><div style="flex:1"><label>Display order</label><input id="bn-order" type="number" value="1"></div><div style="flex:1"><label>Active</label><select id="bn-active"><option value="1">Active</option><option value="0">Inactive</option></select></div></div>
+    <div class="row"><button id="bn-save" class="act">Save banner</button><button id="bn-clear">Clear form</button></div><div class="err" id="bn-msg"></div><div id="bn-list" style="margin-top:10px">Loading banners…</div>
+  </details>
+  <details class="card"><summary><b>⚙️ Platform settings (fees and commission)</b></summary>
+    <label>Customer platform fee applies on home delivery orders below ₹</label><input id="ps-th" type="number" value="${PLAT.pfBelow}">
+    <label>Platform fee % of order value (0 = off)</label><input id="ps-pct" type="number" step="0.5" value="${PLAT.pfPct}">
+    <label>Default restaurant commission % per completed order</label><input id="ps-com" type="number" step="0.5" value="${PLAT.commission}">
+    <button class="big" id="ps-save">Save settings</button><div class="mu" id="ps-m" style="margin-top:6px">Customers see the platform fee only at order time, when it applies. Dine-in orders have no platform fee.</div></details>
   <details class="card"><summary><b>➕ Create restaurant + login</b></summary>
     <input id="cn" placeholder="Restaurant name"><input id="cid" placeholder="Link id (letters, e.g. dawath)" autocapitalize="none"><input id="cwa" placeholder="Restaurant phone with 91">
     <input id="cu" placeholder="Login username" autocapitalize="none"><input id="cp" placeholder="Temporary password (6+)"><input id="cf" type="number" placeholder="Monthly plan fee ₹ (default 499)">
     <button class="big" id="mk">Create</button><div class="err" id="er"></div></details>
+  <details class="card"><summary><b>🎨 Appearance</b></summary>${window.ApnaTheme ? ApnaTheme.html() : ""}</details>
   <details class="card"><summary><b>🔑 Change my password</b></summary>${pwHTML("a")}</details>
   <div class="card mu">Home delivery page:<br><b style="word-break:break-all">${esc(base)}delivery.html</b></div>`;
   $("ss").value = asort;
   $("out").onclick = () => signOut(auth); $("ago").onclick = () => changePw("a"); $("mk").onclick = createRest;
+  $("ps-save").onclick = async () => {
+    const v = { pfBelow: Math.max(0, +$("ps-th").value || 0), pfPct: Math.max(0, +$("ps-pct").value || 0), commission: Math.max(0, +$("ps-com").value || 0) };
+    try { await setDoc(doc(db, "settings", "platform"), v, { merge: true }); PLAT = { ...PLAT, ...v }; $("ps-m").textContent = "Saved ✓"; load(); } catch (e) { $("ps-m").textContent = "Could not save."; }
+  };
   $("mo").onchange = () => { amonth = $("mo").value || ym0(); load(); };
   $("sq").oninput = e => { aq = e.target.value; renderList(); };
   $("ss").onchange = e => { asort = e.target.value; renderList(); };
@@ -124,6 +149,35 @@ function superDash() {
     await updateDoc(doc(db, "restaurants", t.dataset.act), { active: t.dataset.to === "1" }); load();
   });
   load();
+  const clearBannerForm = () => { ["bn-id","bn-title","bn-sub","bn-img","bn-tag","bn-btn","bn-rid","bn-cat","bn-url"].forEach(k => $(k).value = ""); $("bn-type").value = "none"; $("bn-order").value = "1"; $("bn-active").value = "1"; };
+  const renderBanners = async () => {
+    try {
+      const snap = await getDocs(collection(db, "banners"));
+      const rows = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (a.order || 0) - (b.order || 0));
+      $("bn-list").innerHTML = rows.map(b => `<div class="card"><div class="row"><b>${esc(b.title || "Untitled banner")}</b><span class="pill ${b.active === false ? "p-cancelled" : "p-served"}">${b.active === false ? "Inactive" : "Active"}</span></div><div class="mu">${esc(b.subtitle || "")} · Order ${b.order || 0}</div><div class="row" style="margin-top:8px"><button data-bedit="${b.id}">Edit</button><button data-btoggle="${b.id}" data-active="${b.active === false ? "1" : "0"}">${b.active === false ? "Activate" : "Deactivate"}</button><button class="danger" data-bdelete="${b.id}">Delete</button></div></div>`).join("") || `<div class="mu">No banners created yet.</div>`;
+    } catch (e) { $("bn-list").textContent = "Could not load banners. Check Firestore rules."; }
+  };
+  $("bn-clear").onclick = clearBannerForm;
+  $("bn-save").onclick = async () => {
+    const id = $("bn-id").value.trim(), title = $("bn-title").value.trim(), type = $("bn-type").value;
+    if (!title) { $("bn-msg").textContent = "Enter a banner title."; return; }
+    const data = { title, subtitle: $("bn-sub").value.trim(), imageUrl: $("bn-img").value.trim(), tag: $("bn-tag").value.trim(), buttonText: $("bn-btn").value.trim() || "ORDER NOW", restaurantId: type === "restaurant" ? $("bn-rid").value.trim() : "", category: type === "category" ? $("bn-cat").value.trim() : "", targetUrl: type === "url" ? $("bn-url").value.trim() : "", order: Math.max(0, +$("bn-order").value || 0), active: $("bn-active").value === "1", updatedAt: serverTimestamp() };
+    try { if (id) await updateDoc(doc(db, "banners", id), data); else await setDoc(doc(collection(db, "banners")), { ...data, createdAt: serverTimestamp() }); $("bn-msg").textContent = "Banner saved. Customer app will update automatically."; clearBannerForm(); renderBanners(); }
+    catch (e) { $("bn-msg").textContent = "Save failed: " + (e.code || e.message); }
+  };
+  $("bn-list").addEventListener("click", async e => {
+    const b = e.target.closest("[data-bedit],[data-btoggle],[data-bdelete]"); if (!b) return;
+    const id = b.dataset.bedit || b.dataset.btoggle || b.dataset.bdelete, ref = doc(db, "banners", id);
+    try {
+      const snap = await getDoc(ref); if (!snap.exists()) return;
+      const d = snap.data();
+      if (b.dataset.bedit) {
+        $("bn-id").value = id; $("bn-title").value = d.title || ""; $("bn-sub").value = d.subtitle || ""; $("bn-img").value = d.imageUrl || ""; $("bn-tag").value = d.tag || ""; $("bn-btn").value = d.buttonText || ""; $("bn-rid").value = d.restaurantId || ""; $("bn-cat").value = d.category || ""; $("bn-url").value = d.targetUrl || ""; $("bn-order").value = d.order || 0; $("bn-active").value = d.active === false ? "0" : "1"; $("bn-type").value = d.restaurantId ? "restaurant" : d.category ? "category" : d.targetUrl ? "url" : "none"; $("bn-title").focus();
+      } else if (b.dataset.btoggle) { await updateDoc(ref, { active: b.dataset.active === "1", updatedAt: serverTimestamp() }); renderBanners(); }
+      else if (b.dataset.bdelete && confirm("Delete this banner?")) { await deleteDoc(ref); renderBanners(); }
+    } catch (e) { $("bn-msg").textContent = "Action failed: " + (e.code || e.message); }
+  });
+  renderBanners();
 }
 async function createRest() {
   const g = k => $(k).value.trim(), id = g("cid").toLowerCase().replace(/[^a-z0-9-]/g, ""), un = g("cu").toLowerCase(), er = $("er");
@@ -139,18 +193,19 @@ async function createRest() {
 async function load() {
   const [y, m] = amonth.split("-").map(Number), a = new Date(y, m - 1, 1), b = new Date(y, m, 1);
   try {
-    const [rs, os] = await Promise.all([getDocs(collection(db, "restaurants")), getDocs(query(collection(db, "orders"), where("createdAt", ">=", a), where("createdAt", "<", b)))]);
+    const [rs, os, ps] = await Promise.all([getDocs(collection(db, "restaurants")), getDocs(query(collection(db, "orders"), where("createdAt", ">=", a), where("createdAt", "<", b))), getDoc(doc(db, "settings", "platform"))]);
+    if (ps.exists()) { PLAT = { ...PLAT, ...ps.data() }; if ($("ps-th")) { $("ps-th").value = PLAT.pfBelow; $("ps-pct").value = PLAT.pfPct; $("ps-com").value = PLAT.commission; } }
     AO = os.docs.map(d => ({ id: d.id, ...d.data() }));
-    const S = {}; AO.forEach(o => { if (!isFinal(o)) return; const x = S[o.rid] || (S[o.rid] = { n: 0, s: 0 }); x.n++; x.s += o.total; });
+    const S = {}; AO.forEach(o => { if (!isFinal(o)) return; const x = S[o.rid] || (S[o.rid] = { n: 0, s: 0, p: 0 }); x.n++; x.s += itemSales(o); x.p += o.pf || 0; });
     AR = rs.docs.map(d => ({ id: d.id, ...d.data() }));
-    AR.forEach(r => { const x = S[r.id] || { n: 0, s: 0 }; r._n = x.n; r._s = x.s; r._f = fee(x.s, r.flat); });
+    AR.forEach(r => { const x = S[r.id] || { n: 0, s: 0, p: 0 }; r._n = x.n; r._s = x.s; r._p = x.p; r._f = commission(x.s, r.rate ?? PLAT.commission); });
     renderList();
   } catch (e) { $("list").textContent = "Could not load (" + (e.code || e.message) + ")."; }
 }
 function renderList() {
   if (!$("tiles") || !$("list")) return;
-  const tf = AR.reduce((x, r) => x + r._f, 0), ts = AR.reduce((x, r) => x + r._s, 0), to = AR.reduce((x, r) => x + r._n, 0);
-  $("tiles").innerHTML = `<div class="tile"><b>${AR.length}</b><span>Restaurants</span></div><div class="tile"><b>${to}</b><span>Completed orders</span></div><div class="tile"><b>₹${ts}</b><span>Total sales</span></div><div class="tile"><b>₹${tf}</b><span>Platform fee</span></div>`;
+  const tf = AR.reduce((x, r) => x + r._f, 0), ts = AR.reduce((x, r) => x + r._s, 0), to = AR.reduce((x, r) => x + r._n, 0), tp = AR.reduce((x, r) => x + (r._p || 0), 0);
+  $("tiles").innerHTML = `<div class="tile"><b>${AR.length}</b><span>Restaurants</span></div><div class="tile"><b>${to}</b><span>Completed orders</span></div><div class="tile"><b>₹${ts}</b><span>Total sales (items)</span></div><div class="tile"><b>₹${tf}</b><span>Commission</span></div><div class="tile"><b>₹${tp}</b><span>Customer platform fees</span></div><div class="tile"><b>₹${tf + tp}</b><span>Platform revenue</span></div>`;
   const cnt = { all: AR.length, on: AR.filter(r => r.active !== false && r.open !== false).length, off: AR.filter(r => r.active !== false && r.open === false).length, sus: AR.filter(r => r.active === false).length };
   $("sf").innerHTML = [["all", "All"], ["on", "🟢 Online"], ["off", "🔴 Offline"], ["sus", "⛔ Suspended"]].map(([k, l]) => `<button class="chip ${af === k ? "on" : ""}" data-f="${k}">${l} (${cnt[k]})</button>`).join("");
   document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { af = b.dataset.f; renderList(); });
@@ -160,23 +215,25 @@ function renderList() {
   rows.sort((x, y) => asort === "name" ? x.name.localeCompare(y.name) : asort === "orders" ? y._n - x._n : y._s - x._s);
   $("list").innerHTML = rows.map(r => `<div class="card"><div class="row"><b>${esc(r.name)}</b><span><span class="chip2 ${r.active === false ? "c-sus" : "c-on"}">${r.active === false ? "Suspended" : "Active"}</span><span class="chip2 ${r.open === false ? "c-off" : "c-on"}">${r.open === false ? "Offline" : "Online"}</span></span></div>
     <div class="mu">/${esc(r.id)} · 👤 ${esc(r.username || "-")}</div>
-    <div class="stats" style="margin:8px 0"><div class="stat"><b>${r._n}</b><span>Orders</span></div><div class="stat"><b>₹${r._s}</b><span>Sales</span></div><div class="stat"><b>₹${r._f}</b><span>Fee${r._s > 10000 ? " (10%)" : ""}</span></div></div>
+    <div class="stats" style="margin:8px 0"><div class="stat"><b>${r._n}</b><span>Orders</span></div><div class="stat"><b>₹${r._s}</b><span>Sales</span></div><div class="stat"><b>₹${r._f}</b><span>Commission</span></div></div>
     <div class="row"><button data-edit="${r.id}">✏️ Edit details</button><button data-act="${r.id}" data-to="${r.active === false ? 1 : 0}">${r.active === false ? "Activate" : "Suspend"}</button></div></div>`).join("") || `<div class="card mu">No restaurants found.</div>`;
 }
 async function adminEdit(id) {
   const s = await getDoc(doc(db, "restaurants", id)); if (!s.exists()) return superDash();
-  const E = { id, ...s.data() }; E.boys = E.boys || [];
+  const E = { id, ...s.data() }; E.boys = E.boys || []; E.menu = E.menu || [];
   const v = x => esc(x ?? "");
   app.innerHTML = `<div class="row"><button id="bk">‹ All restaurants</button><button id="sv" class="act">Save all</button></div>
   <h1>${esc(E.name)}</h1><div class="mu">/${esc(id)} · login: ${esc(E.username || "-")}</div><div class="banner" id="sm0" style="display:none"></div>
-  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
+  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Customer home card photo URL (optional https image)</label><input id="e-cover" value="${v(E.coverImage)}" placeholder="https://..."><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
   <div class="sect">Offers</div><div class="card"><label>One offer per line</label><textarea id="e-off">${esc((E.offers || []).join("\n"))}</textarea></div>
+  <div class="sect">Menu prices for home delivery</div><div class="card"><div class="mu" style="margin-bottom:8px">Dine-in (table QR) customers see the restaurant price. Home delivery customers see the delivery price you enter here. Leave blank to use the restaurant price.</div>
+    ${E.menu.map((m, i) => `<div class="row" style="padding:6px 0;gap:8px"><span style="flex:1">${m.v === false ? "🔴" : "🟢"} ${esc(m.n)}<div class="mu">Restaurant price: ₹${m.p}</div></span><input id="dp-${i}" type="number" placeholder="₹${m.p}" value="${m.dp > 0 ? m.dp : ""}" style="width:100px;margin:0"></div>`).join("") || `<div class="mu">No menu items yet.</div>`}</div>
   <div class="sect">Delivery and timing</div><div class="card"><label>Delivery fee ₹</label><input id="e-fee" type="number" value="${E.fee ?? 0}"><label>Free delivery above ₹ (0 = never)</label><input id="e-free" type="number" value="${E.free ?? 0}">
     <label>Food ready time (minutes)</label><input id="e-prep" type="number" value="${E.prep || 20}"><label>Delivery travel time (minutes)</label><input id="e-dt" type="number" value="${E.dtime || 15}">
     <label>Home delivery area limit (km, 0 = no limit)</label><input id="e-rad" type="number" step="0.5" value="${E.radius || 0}"><label>Dine-in allowed within (meters, 0 = no check)</label><input id="e-dine" type="number" value="${Math.round((E.dineKm || 0) * 1000)}"></div>
   <div class="sect">Restaurant location (needed for distance limits)</div><div class="card"><div class="row" style="gap:8px"><input id="e-lat" placeholder="Latitude" value="${E.lat ?? ""}" style="margin:0"><input id="e-lng" placeholder="Longitude" value="${E.lng ?? ""}" style="margin:0"></div>
     <button id="e-loc" style="width:100%;margin-top:8px">📍 Use my current location (stand at the restaurant)</button></div>
-  <div class="sect">Payments and plan</div><div class="card"><label>UPI ID (e.g. name@okbank)</label><input id="e-upi" value="${v(E.upi)}" autocapitalize="none"><label>Monthly plan fee ₹ (10% of sales applies above ₹10,000)</label><input id="e-flat" type="number" value="${E.flat || 499}"></div>
+  <div class="sect">Payments and plan</div><div class="card"><label>UPI ID (e.g. name@okbank)</label><input id="e-upi" value="${v(E.upi)}" autocapitalize="none"><label>Commission % on completed orders (blank = default ${PLAT.commission}%)</label><input id="e-rate" type="number" step="0.5" value="${E.rate ?? ""}"></div>
   <div class="sect">Loyalty</div><div class="card"><label>Every how many visits is one free (0 = off)</label><input id="e-ev" type="number" value="${(E.loyalty && E.loyalty.every) || 0}"><label>Reward (e.g. Free Gulab Jamun)</label><input id="e-er" value="${v(E.loyalty && E.loyalty.reward)}"></div>
   <div class="sect">Delivery boys</div><div id="eb"></div>
   <div class="card"><b>Add delivery boy</b><input id="b-n" placeholder="Name" style="margin-top:8px"><input id="b-p" type="tel" placeholder="Phone"><input id="b-u" placeholder="Login username" autocapitalize="none"><input id="b-w" placeholder="Password (6+)"><button data-addboy style="width:100%" id="b-add">Add delivery boy</button><div class="err" id="b-e"></div></div>
@@ -198,9 +255,9 @@ async function adminEdit(id) {
   $("sv").onclick = async () => {
     const g = k => $(k).value, num = (k, d = 0) => (+g(k)) || d;
     const lat = g("e-lat").trim() === "" || !isFinite(+g("e-lat")) ? null : +g("e-lat"), lng = g("e-lng").trim() === "" || !isFinite(+g("e-lng")) ? null : +g("e-lng"), upi = g("e-upi").trim();
-    const data = { name: g("e-name").trim() || E.name, desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
+    const data = { name: g("e-name").trim() || E.name, desc: g("e-desc"), coverImage: g("e-cover").trim(), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
       fee: num("e-fee"), free: num("e-free"), prep: Math.max(1, num("e-prep", 20)), dtime: Math.max(0, num("e-dt", 15)), radius: Math.max(0, num("e-rad")), dineKm: Math.max(0, num("e-dine") / 1000),
-      lat, lng, cosLat: lat == null ? null : Math.cos(lat * Math.PI / 180), upi: /^[\w.\-]{2,}@[\w]{2,}$/.test(upi) ? upi : "", flat: num("e-flat", 499),
+      lat, lng, cosLat: lat == null ? null : Math.cos(lat * Math.PI / 180), upi: /^[\w.\-]{2,}@[\w]{2,}$/.test(upi) ? upi : "", rate: g("e-rate").trim() === "" ? null : Math.max(0, +g("e-rate") || 0), menu: E.menu.map((m, i) => ({ ...m, dp: Math.max(0, +($("dp-" + i) ? $("dp-" + i).value : 0) || 0) })),
       loyalty: { every: Math.max(0, Math.floor(num("e-ev"))), reward: g("e-er").trim() } };
     try { await updateDoc(doc(db, "restaurants", id), data); flash("Saved ✓"); } catch (e) { flash("Could not save. Check login and rules."); }
   };
@@ -245,6 +302,7 @@ async function startRest(u) {
     }
     rid = s.docs[0].id; R = s.docs[0].data();
     R.boys = R.boys || []; R.offers = R.offers || []; R.loyalty = R.loyalty || { every: 0, reward: "" }; R.menu = R.menu || [];
+    try { const ps = await getDoc(doc(db, "settings", "platform")); if (ps.exists()) PLAT = { ...PLAT, ...ps.data() }; } catch (e) {}
     R.mustChange ? forcePw() : dash();
   } catch (e) { app.textContent = "Could not load: " + (e.code || e.message); }
 }
@@ -265,13 +323,14 @@ function dash() {
     <div class="sect">Your links</div><div class="card mu">Customer link (WhatsApp / Instagram):<br><b style="word-break:break-all">${esc(link)}</b><br><br>Table QR link (Dine-in):<br><b style="word-break:break-all">${esc(link)}&amp;m=dinein</b></div>
     <div class="sect">Table QR codes</div><div class="card"><label>Number of tables</label><input id="qn" type="number" min="1" max="100" value="10"><button class="big" id="qg">Generate QR codes</button><div class="mu" id="qm" style="margin-top:6px">One QR per table. The table number fills in automatically when customers scan.</div></div><div id="qrsheet"></div>
     <div class="sect">Reports</div><div class="card"><label>Month</label><input type="month" id="xm" value="${ym0()}"><button id="xb" style="width:100%">⬇️ Export orders CSV</button><div class="mu" id="xr" style="margin:6px 0"></div>
-      <button id="msb" style="width:100%">Show this month's sales and platform fee</button><div class="mu" id="msr" style="margin-top:6px"></div></div>
+      <button id="msb" style="width:100%">Show this month's sales and commission</button><div class="mu" id="msr" style="margin-top:6px"></div></div>
     <div class="sect">Restaurant details (set by ApnaDish admin)</div><div class="card">
       ${kv("📞 Phone", esc(R.wa || "-"))}${kv("🛵 Delivery fee", R.fee === 0 ? "Free" : "₹" + (R.fee || 0))}${kv("🎁 Free delivery above", R.free ? "₹" + R.free : "-")}
       ${kv("⏱ Food ready time", (R.prep || 20) + " min")}${kv("🛵 Delivery time", (R.dtime || 15) + " min")}${kv("📍 Delivery area", R.radius ? R.radius + " km" : "No limit")}
-      ${kv("💳 UPI ID", esc(R.upi || "-"))}${kv("⭐ Loyalty", R.loyalty.every >= 2 ? "Every " + R.loyalty.every + "th visit: " + esc(R.loyalty.reward || "") : "Off")}
+      ${kv("💰 Commission", (R.rate ?? PLAT.commission) + "% of completed orders")}${kv("💳 UPI ID", esc(R.upi || "-"))}${kv("⭐ Loyalty", R.loyalty.every >= 2 ? "Every " + R.loyalty.every + "th visit: " + esc(R.loyalty.reward || "") : "Off")}
       ${kv("🎉 Offers", R.offers.length ? R.offers.map(esc).join("<br>") : "-")}${kv("🛵 Delivery boys", R.boys.length ? R.boys.map(b => esc(b.n)).join(", ") : "None")}
       <div class="mu" style="margin-top:8px">To change these, contact the ApnaDish admin.</div></div>
+    <div class="sect">Appearance</div><div class="card">${window.ApnaTheme ? ApnaTheme.html() : ""}</div>
     <div class="sect">Account</div><div class="card"><b>Change password</b>${pwHTML("d")}</div></div>`;
   const setOpen = () => { $("opl").textContent = R.open === false ? "🔴 Offline" : "🟢 Online"; $("ops").textContent = R.open === false ? "Customers cannot place orders" : "Accepting orders"; };
   setOpen();
@@ -300,8 +359,8 @@ function dash() {
     $("msr").textContent = "Loading…";
     try {
       const s = await getDocs(query(collection(db, "orders"), where("rid", "==", rid), where("month", "==", ym0())));
-      const sales = s.docs.map(d => d.data()).filter(isFinal).reduce((x, o) => x + o.total, 0);
-      $("msr").innerHTML = `This month: <b>₹${sales}</b> · Platform fee: <b>₹${fee(sales, R.flat)}</b> (${sales > 10000 ? "10% of sales" : "monthly plan"})`;
+      const sales = s.docs.map(d => d.data()).filter(isFinal).reduce((x, o) => x + itemSales(o), 0), pct = R.rate ?? PLAT.commission;
+      $("msr").innerHTML = `This month: <b>₹${sales}</b> item sales · Commission (${pct}%): <b>₹${commission(sales, pct)}</b> · You receive: <b>₹${sales - commission(sales, pct)}</b>`;
     } catch (e) { $("msr").textContent = "Could not load."; }
   };
   first = true;
@@ -317,7 +376,7 @@ function showOrders() {
   if (OF === null) OF = cnt.new ? "new" : cnt.act ? "act" : "new";
   alarm(cnt.new, "new order(s)");
   $("t-orders").textContent = "🔔 Orders" + (cnt.new ? " (" + cnt.new + ")" : "");
-  const sales = ORD.filter(o => isFinal(o) && o.day === dayStr()).reduce((x, o) => x + o.total, 0);
+  const sales = ORD.filter(o => isFinal(o) && o.day === dayStr()).reduce((x, o) => x + itemSales(o), 0);
   $("mon").innerHTML = `<div class="stats" style="margin:0"><div class="stat"><b>${cnt.new}</b><span>New</span></div><div class="stat"><b>${cnt.act}</b><span>Active</span></div><div class="stat"><b>₹${sales}</b><span>Today's sales</span></div></div>`;
   $("otabs").innerHTML = [["new", "🔔 New"], ["act", "🍳 Active"], ["done", "✅ Done"]].map(([k, l]) => `<button class="${OF === k ? "on" : ""}" data-of="${k}">${l} (${cnt[k]})</button>`).join("");
   let list = ORD.filter(o => g(o) === OF); if (OF !== "done") list = list.slice().reverse();
@@ -348,6 +407,7 @@ function card(o) {
   return `<div class="card oc s-${s}"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()}</b><span class="pill p-${s}">${stepName(o)}</span></div>
   <div class="row mu" style="margin-top:4px"><span>${o.mode === "delivery" ? "🛵 Delivery" : "🍽️ Table " + esc(o.table)} · ${t}</span><span>${o.pay === "UPI" ? (o.paid ? "✅ UPI paid" : "💳 UPI not paid") : "💵 Cash"}</span></div>
   <div class="items">${o.items.map(x => `<div class="row"><span>${x.q} × ${esc(x.n)}</span><span class="mu">₹${x.p * x.q}</span></div>`).join("")}</div>
+  ${o.fee || o.pf ? `<div class="mu" style="text-align:right">Items ₹${o.sub ?? o.total}${o.fee ? " · Delivery ₹" + o.fee : ""}${o.pf ? " · Platform fee ₹" + o.pf : ""} · Customer pays ₹${o.total}</div>` : ""}
   ${o.redeem ? `<div class="banner">🎁 FREE REWARD: ${esc(o.reward)}</div>` : ""}
   <div class="row"><span>👤 <b>${esc(o.cname || o.name || "")}</b>${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.addr)}</div>` : `<div class="mu">📱 ${esc(o.phone)}</div>`}</span>${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}</div>
   <div style="margin-top:8px">${sel}</div>
@@ -406,7 +466,7 @@ function boyCard(o) {
 function boyDash(u, rest) {
   app.innerHTML = `<div class="row"><h1>🛵 ${esc(rest.name)}</h1><button id="out">Logout</button></div>
   <div id="snd"></div><div class="mu" id="gps" style="margin-bottom:8px"></div>
-  <div id="bo" class="mu">No active deliveries.</div><h3>Change password</h3><div class="card">${pwHTML("b")}</div>`;
+  <div id="bo" class="mu">No active deliveries.</div><h3>Appearance</h3><div class="card">${window.ApnaTheme ? ApnaTheme.html() : ""}</div><h3>Change password</h3><div class="card">${pwHTML("b")}</div>`;
   $("out").onclick = () => signOut(auth); $("bgo").onclick = () => changePw("b");
   unsub = onSnapshot(query(collection(db, "orders"), where("boyUid", "==", u.uid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
     const list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(isOpen).sort((x, y) => (x.createdAt?.seconds || 9e12) - (y.createdAt?.seconds || 9e12));

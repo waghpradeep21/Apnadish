@@ -7,7 +7,7 @@ import { collection, getDocs, query, where, onSnapshot } from "https://www.gstat
 const app = document.getElementById("app");
 const LS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const SV = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-let list = [], mine = [], user = null, unsub = null, tab = "food", q = "", cat = "all", kw = "", vegOnly = !!LS("vegOnly"), loginMsg = "", loginStep = 0, loginPhone = "", ready = false;
+let list = [], banners = [], mine = [], user = null, unsub = null, bannerUnsub = null, tab = "food", q = "", kw = "", loginMsg = "", loginStep = 0, loginPhone = "", ready = false, bannerIndex = 0, bannerTimer = null;
 document.body.classList.add("home");
 splash("Welcome to ApnaDish", "", "home");
 
@@ -18,45 +18,48 @@ const EM = [[/biryani/i, "🍛"], [/pizza/i, "🍕"], [/burger/i, "🍔"], [/sha
 const emo = s => { for (const [re, e] of EM) if (re.test(s)) return e; return "🍽️"; };
 const remo = r => { for (const m of r.menu || []) { const e = emo(m.n); if (e !== "🍽️") return e; } return "🍽️"; };
 const hue = s => [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
-const grad = s => `linear-gradient(135deg,hsl(${hue(s)} 85% 55%),hsl(${(hue(s) + 40) % 360} 85% 45%))`;
+const PAL = [["#F45B25", "#FF8A4C"], ["#183B2B", "#2E7D5B"], ["#F45B25", "#C4410F"], ["#1F5A40", "#3DBB7E"], ["#FF8A4C", "#F45B25"]];
+const grad = s => { const p = PAL[hue(s) % PAL.length]; return `linear-gradient(135deg,${p[0]},${p[1]})`; };
 const mins = r => (r.prep || 20) + (r.dtime || 15);
-const link = r => `index.html?r=${encodeURIComponent(r.id)}&m=delivery${vegOnly ? "&v=veg" : ""}`;
+const link = r => `index.html?r=${encodeURIComponent(r.id)}&m=delivery`;
 const when = o => o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 function cartOf(r) {
   const c = LS("cart-" + r.id) || {}; let n = 0, sum = 0;
-  Object.entries(c).forEach(([i, k]) => { const m = (r.menu || [])[i]; if (m && k > 0) { n += k; sum += k * m.p; } });
+  Object.entries(c).forEach(([i, k]) => { const m = (r.menu || [])[i]; if (m && k > 0) { n += k; sum += k * (m.dp > 0 ? m.dp : m.p); } });
   return { n, sum };
 }
 function filtered() {
   const t = q.trim().toLowerCase(), ck = kw ? (CATS.find(c => c[0] === kw) || [0, 0, []])[2] : [];
   return list.filter(r => {
-    const menu = r.menu || [], names = menu.map(m => m.n.toLowerCase());
-    if (vegOnly && !menu.some(m => m.v !== false)) return false;
-    if (cat === "offers" && !(r.offers || []).length) return false;
-    if (cat === "fast" && mins(r) > 30) return false;
-    if (cat === "free" && !(r.fee === 0 || r.free > 0)) return false;
-    if (t && !(r.name.toLowerCase().includes(t) || names.some(n => n.includes(t)))) return false;
+    const names = (r.menu || []).map(m => String(m.n || "").toLowerCase());
+    if (t && !(String(r.name || "").toLowerCase().includes(t) || names.some(n => n.includes(t)))) return false;
     if (ck.length && !names.some(n => ck.some(k => n.includes(k)))) return false;
     return true;
   });
 }
 function head() {
   const a = (LS("form") || {}).addr;
-  return `<div class="shead"><div class="brand"><div class="hmark"><img src="logo-mark.png" alt="ApnaDish"></div><div style="min-width:0"><b>ApnaDish</b><div class="loc">📍 Deliver to ${esc(a || "Bodhan, Nizamabad")}</div></div></div>
-  <div class="srow"><div class="sbox">🔍<input id="q" placeholder="Search 'Biryani'" value="${esc(q)}"></div><div class="vtog">VEG<label class="sw"><input type="checkbox" id="vg" ${vegOnly ? "checked" : ""}><i></i></label></div></div>
-  <div class="ctabs">${[["all", "All"], ["offers", "🎉 Offers"], ["fast", "⚡ Fast"], ["free", "🛵 Free delivery"]].map(([k, l]) => `<button class="ct ${cat === k ? "on" : ""}" data-a="cat" data-c="${k}">${l}</button>`).join("")}</div></div>`;
+  return `<div class="shead"><div class="brand"><div class="hmark"><img src="logo-mark.png" alt="ApnaDish"></div><div style="min-width:0"><b>ApnaDish</b><div class="loc">📍 Deliver to ${esc(a || "Bodhan, Telangana")}</div></div><button class="theme-mini" data-a="theme">☀️ / 🌙</button></div>
+  <div class="srow"><div class="sbox"><span>⌕</span><input id="q" placeholder="Search biryani, shawarma, pizza..." value="${esc(q)}"></div></div></div>`;
 }
-const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}"><span class="em">${remo(r)}</span><div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
+function bannerHTML() {
+  const active = banners.filter(b => b.active !== false).sort((a,b) => (a.order || 0) - (b.order || 0));
+  if (!active.length) return `<div class="ad-banner ad-empty"><div><small>APNADISH SPECIAL</small><h2>Good food, great moments.</h2><p>Explore delicious food near you.</p></div><span>🍛</span></div>`;
+  bannerIndex = bannerIndex % active.length;
+  return `<div class="banner-wrap"><div class="ad-banner" id="adBanner" data-a="banner" data-bid="${esc(active[bannerIndex].id)}" style="${active[bannerIndex].imageUrl ? `background-image:linear-gradient(90deg,rgba(8,35,24,.82),rgba(8,35,24,.12)),url('${esc(active[bannerIndex].imageUrl)}')` : `background:${grad(active[bannerIndex].title || 'ApnaDish')}`}" role="button" tabindex="0"><div class="ad-copy"><small>${esc(active[bannerIndex].tag || 'HOT DEAL')}</small><h2>${esc(active[bannerIndex].title || 'Special offer')}</h2><p>${esc(active[bannerIndex].subtitle || '')}</p><span class="ad-cta">${esc(active[bannerIndex].buttonText || 'ORDER NOW')} →</span></div></div><button class="ad-arrow prev" data-a="banner-prev" aria-label="Previous banner">‹</button><button class="ad-arrow next" data-a="banner-next" aria-label="Next banner">›</button><div class="ad-dots">${active.map((b,i)=>`<button class="ad-dot ${i===bannerIndex?'on':''}" data-a="banner-go" data-i="${i}" aria-label="Banner ${i+1}"></button>`).join('')}</div></div>`;
+}
+const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : `<span class="em">${remo(r)}</span>`}<div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
   <b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins</div><div class="mu dl">${esc((r.menu || []).slice(0, 2).map(m => m.n).join(", "))}</div></a>`;
-const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}"><span style="font-size:36px">${remo(r)}</span></div>
+const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : `<span style="font-size:36px">${remo(r)}</span>`}</div>
   <div class="rb"><b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
   <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div>${(r.offers || []).slice(0, 2).map(x => `<div class="of">🎉 ${esc(x)}</div>`).join("")}</div></a>`;
 function feedFood() {
   const rs = filtered().slice().sort((a, b) => (a.open === false) - (b.open === false));
-  return `${dealsHTML(rs)}${reorderRow()}
-  ${rs.length ? `<h3>Top picks near you</h3><div class="hscroll">${rs.slice(0, 8).map(pcard).join("")}</div>` : ""}
-  <h3>What's on your mind?</h3><div class="hscroll">${CATS.map(c => `<button class="cat ${kw === c[0] ? "on" : ""}" data-a="kw" data-k="${c[0]}"><div class="cimg">${c[1]}</div>${c[0]}</button>`).join("")}</div>
-  <h3 id="all">${rs.length} restaurant${rs.length === 1 ? "" : "s"} to explore</h3>${rs.map(rcard).join("") || `<div class="card mu">No restaurants found for this filter.</div>`}`;
+  return `${bannerHTML()}
+  <h3>Explore Categories <span class="see-all" data-a="clear-cat">See all</span></h3><div class="hscroll category-scroll">${CATS.map(c => `<button class="cat ${kw === c[0] ? "on" : ""}" data-a="kw" data-k="${c[0]}"><div class="cimg">${c[1]}</div>${c[0]}</button>`).join("")}</div>
+  ${reorderRow()}
+  <h3>Popular Near You <span class="see-all" data-a="browse">See all</span></h3><div class="hscroll">${rs.slice(0, 10).map(pcard).join("")}</div>
+  <h3 id="all">${rs.length} restaurant${rs.length === 1 ? "" : "s"} to explore</h3>${rs.map(rcard).join("") || `<div class="card mu">No restaurants found. Try another search.</div>`}`;
 }
 function loginCard(t) { return phoneLogin({ step: loginStep, phone: loginPhone, msg: loginMsg }, `<div class="mu" style="margin-top:4px">${t}</div>`); }
 function feedOrders() {
@@ -68,7 +71,7 @@ function feedOrders() {
 }
 function feedAcct() {
   return (user ? `<div class="card"><b>${esc(user.displayName || user.phoneNumber || "Customer")}</b><div class="mu">${esc(user.email || user.phoneNumber || "")}</div><button data-a="lo" style="margin-top:10px">Logout</button></div>` : loginCard("Login to order and track")) +
-    `<div class="card mu">Restaurant or delivery partner? <a href="admin.html">Partner login</a></div>`;
+    `<div class="card"><b>Appearance</b>${window.ApnaTheme ? ApnaTheme.html() : ""}</div><div class="card mu">Restaurant or delivery partner? <a href="admin.html">Partner login</a></div>`;
 }
 function miniCart() {
   for (const r of list) {
@@ -90,9 +93,12 @@ app.addEventListener("click", e => {
   const t = e.target.closest("[data-a]"); if (!t) return;
   const a = t.dataset.a;
   if (a === "tab") { tab = t.dataset.t; draw(); }
-  else if (a === "cat") { cat = t.dataset.c; draw(); }
   else if (a === "kw") { kw = kw === t.dataset.k ? "" : t.dataset.k; draw(); }
   else if (a === "browse") { const x = document.getElementById("all"); if (x) x.scrollIntoView({ behavior: "smooth" }); }
+  else if (a === "clear-cat") { kw = ""; draw(); }
+  else if (a === "theme") { const dark = document.documentElement.getAttribute("data-theme") === "dark"; window.ApnaTheme?.set(dark ? "light" : "dark"); }
+  else if (a === "banner-prev" || a === "banner-next" || a === "banner-go") { const n = banners.filter(b => b.active !== false).length; if (n) { bannerIndex = a === "banner-prev" ? (bannerIndex - 1 + n) % n : a === "banner-next" ? (bannerIndex + 1) % n : (+t.dataset.i || 0); feed(); resetBannerTimer(); } }
+  else if (a === "banner") { const b = banners.find(x => x.id === t.dataset.bid); if (b) { if (b.restaurantId) location.href = `index.html?r=${encodeURIComponent(b.restaurantId)}&m=delivery`; else if (b.category) { kw = b.category; draw(); } else if (b.targetUrl) location.href = b.targetUrl; } }
   else if (a === "clr") { try { localStorage.removeItem("cart-" + t.dataset.r); } catch (er) {} draw(); }
   else if (a === "g") signInWithPopup(auth, new GoogleAuthProvider()).catch(er => { loginMsg = "Login failed (" + (er.code || "error") + ")."; draw(); });
   else if (a === "lo") signOut(auth);
@@ -105,12 +111,34 @@ app.addEventListener("click", e => {
   else if (a === "verify") doVerify();
   else if (a === "chg") { loginStep = 0; loginMsg = ""; draw(); }
 });
+let bannerTouchX = 0;
+app.addEventListener("touchstart", e => { if (e.target.closest("#adBanner")) bannerTouchX = e.changedTouches[0].clientX; }, { passive: true });
+app.addEventListener("touchend", e => {
+  if (!e.target.closest("#adBanner")) return;
+  const dx = e.changedTouches[0].clientX - bannerTouchX, n = banners.filter(b => b.active !== false).length;
+  if (n > 1 && Math.abs(dx) > 35) { bannerIndex = dx < 0 ? (bannerIndex + 1) % n : (bannerIndex - 1 + n) % n; feed(); resetBannerTimer(); }
+}, { passive: true });
 app.addEventListener("input", e => { if (e.target.id === "q") { q = e.target.value; feed(); } });
-app.addEventListener("change", e => { if (e.target.id === "vg") { vegOnly = e.target.checked; SV("vegOnly", vegOnly); feed(); } });
-getDocs(collection(db, "restaurants")).then(s => {
+const searchHints = ["Search biryani...", "Search shawarma...", "Search pizza...", "Search dosa...", "Search burgers...", "Search restaurants..."];
+let searchHintIndex = 0, searchHintTimer = null;
+function resetSearchHintTimer() {
+  if (searchHintTimer) clearInterval(searchHintTimer);
+  searchHintTimer = setInterval(() => { const input = document.getElementById("q"); if (input && !input.value) { searchHintIndex = (searchHintIndex + 1) % searchHints.length; input.placeholder = searchHints[searchHintIndex]; } }, 4500);
+}
+function resetBannerTimer() {
+  if (bannerTimer) clearInterval(bannerTimer);
+  bannerTimer = setInterval(() => { if (tab === "food" && banners.filter(b => b.active !== false).length > 1) { bannerIndex = (bannerIndex + 1) % banners.filter(b => b.active !== false).length; feed(); } }, 4500);
+}
+// Live restaurant and banner subscriptions: admin changes appear without a customer refresh.
+onSnapshot(collection(db, "restaurants"), s => {
   list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => r.active !== false);
   ready = true; draw();
-}).catch(e => { app.textContent = "Could not load restaurants: " + (e.code || e.message); });
+}, e => { app.textContent = "Could not load restaurants: " + (e.code || e.message); });
+bannerUnsub = onSnapshot(collection(db, "banners"), s => {
+  banners = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(b => b.active !== false).sort((a,b) => (a.order || 0) - (b.order || 0));
+  bannerIndex = 0; if (ready) { feed(); resetBannerTimer(); }
+}, e => console.warn("Banner updates unavailable", e));
+resetBannerTimer(); resetSearchHintTimer();
 onAuthStateChanged(auth, u => {
   if (unsub) { unsub(); unsub = null; }
   user = isCustomer(u) ? u : null; mine = []; if (user) { loginStep = 0; loginMsg = ""; }

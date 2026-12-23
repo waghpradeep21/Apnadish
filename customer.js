@@ -13,6 +13,8 @@ const $ = id => document.getElementById(id);
 let R = null, user = null, mine = [], cart = LS("cart-" + rid) || {}, mode = (P.get("m") === "dinein" || T) ? "dinein" : "delivery";
 let vf = P.get("v") === "veg" ? "veg" : "", q = "", view = "menu", cartOpen = false, redeem = false;
 let map = null, bm = null, dm = null, unGps = null;
+let PS = { pfBelow: 150, pfPct: 5 };   // platform fee rule (set by admin): home delivery orders below pfBelow pay pfPct% of order value
+const priceOf = m => (mode === "delivery" && m.dp > 0) ? m.dp : m.p;   // home delivery uses the admin delivery price, dine-in uses the restaurant price
 let F = Object.assign({ pay: "UPI" }, LS("form") || {});
 if (T) F.table = T;
 let loginMsg = "", loginStep = 0, loginPhone = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
@@ -34,7 +36,9 @@ async function init() {
   try {
     const s = await getDoc(doc(db, "restaurants", rid));
     if (!s.exists()) { app.textContent = "Restaurant not found."; return; }
-    R = s.data(); splash("Welcome to", R.name, rid); draw();
+    R = s.data();
+    try { const ps = await getDoc(doc(db, "settings", "platform")); if (ps.exists()) PS = { ...PS, ...ps.data() }; } catch (e) {}
+    splash("Welcome to", R.name, rid); draw();
   } catch (e) { app.textContent = "Could not load restaurant: " + (e.code || e.message); }
 }
 function watchMine() {
@@ -61,9 +65,10 @@ function loy() {
 }
 function calc() {
   let q2 = 0, sub = 0;
-  (R.menu || []).forEach((m, i) => { const c = cart[i] || 0; q2 += c; sub += c * m.p; });
+  (R.menu || []).forEach((m, i) => { const c = cart[i] || 0; q2 += c; sub += c * priceOf(m); });
   const fee = mode === "delivery" && q2 ? (R.free && sub >= R.free ? 0 : (R.fee || 0)) : 0;
-  return { q: q2, sub, fee, total: sub + fee };
+  const pf = mode === "delivery" && q2 && PS.pfPct > 0 && sub < PS.pfBelow ? Math.max(1, Math.round(sub * PS.pfPct / 100)) : 0;
+  return { q: q2, sub, fee, pf, total: sub + fee + pf };
 }
 function keep() {
   ["name", "phone", "addr", "table", "pay"].forEach(k => { const e = $(k); if (e) F[k] = e.value; });
@@ -106,7 +111,7 @@ function loyHTML(L) {
 const dishesHTML = () => {
   const t = q.trim().toLowerCase();
   const items = (R.menu || []).map((m, i) => ({ m, i })).filter(x => (!t || x.m.n.toLowerCase().includes(t)) && (vf === "" || (vf === "veg" ? x.m.v !== false : x.m.v === false)));
-  return items.map(({ m, i }) => { const n = cart[i] || 0; return `<div class="dish"><div><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span><b>${esc(m.n)}</b><div class="pr">₹${m.p}</div>${m.d ? `<div class="mu">${esc(m.d)}</div>` : ""}</div>
+  return items.map(({ m, i }) => { const n = cart[i] || 0; return `<div class="dish"><div><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span><b>${esc(m.n)}</b><div class="pr">₹${priceOf(m)}</div>${m.d ? `<div class="mu">${esc(m.d)}</div>` : ""}</div>
     <div>${n ? `<div class="stp"><button data-d="-1" data-i="${i}">−</button><span>${n}</span><button data-d="1" data-i="${i}">+</button></div>` : m.a === false ? `<span class="mu" style="font-weight:700">Sold out</span>` : R.open === false ? `<span class="mu">Closed</span>` : `<button class="addb" data-d="1" data-i="${i}">ADD</button>`}</div></div>`; }).join("") || `<div class="mu" style="padding:16px 0">No dishes found.</div>`;
 };
 function menuHTML(L) {
@@ -129,14 +134,14 @@ function sheetHTML(c, L) {
   return `<div class="sheet-bg" data-a="closecart"></div><div class="sheet">
   <div class="row"><h3 style="margin:0">Your cart</h3><button data-a="closecart">✕</button></div>
   <div class="card" style="margin-top:10px">${lines.map(({ m, i }) => `<div class="row" style="padding:7px 0"><span><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span>${esc(m.n)}</span>
-    <span class="stp" style="min-width:80px"><button data-d="-1" data-i="${i}">−</button><span>${cart[i]}</span><button data-d="1" data-i="${i}">+</button></span><b>₹${m.p * cart[i]}</b></div>`).join("")}</div>
+    <span class="stp" style="min-width:80px"><button data-d="-1" data-i="${i}">−</button><span>${cart[i]}</span><button data-d="1" data-i="${i}">+</button></span><b>₹${priceOf(m) * cart[i]}</b></div>`).join("")}</div>
   ${T ? "" : `<div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-a="mode" data-m="dinein">🍽️ Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-a="mode" data-m="delivery">🛵 Home delivery</button></div>`}
   <div class="card">${mode === "delivery"
     ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Use my current location"}</button><div class="mu" style="margin-bottom:8px">${geoMsg()}</div>`
     : `${T ? `<div class="row" style="margin-bottom:8px"><b>🍽️ Table ${esc(T)}</b><span class="mu">set from the QR code</span></div>` : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}<input id="phone" type="tel" placeholder="Your mobile number" value="${esc(F.phone)}">`}
     <label>Payment</label><select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
   ${L && L.avail ? `<div class="card"><label style="font-size:14px;color:var(--tx)"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto;margin:0 8px 0 0"> 🎁 Claim free reward: ${esc(L.reward)}</label></div>` : ""}
-  <div class="card bill"><div><span>Item total</span><span>₹${c.sub}</span></div>${mode === "delivery" ? `<div><span>Delivery fee</span><span>${c.fee ? "₹" + c.fee : "Free"}</span></div>` : ""}<div class="t"><span>To pay</span><span>₹${c.total}</span></div>${hint ? `<div class="mu" style="display:block">${hint}</div>` : ""}</div>
+  <div class="card bill"><div><span>Item total</span><span>₹${c.sub}</span></div>${mode === "delivery" ? `<div><span>Delivery fee</span><span>${c.fee ? "₹" + c.fee : "Free"}</span></div>` : ""}${c.pf ? `<div><span>Platform fee</span><span>₹${c.pf}</span></div>` : ""}<div class="t"><span>To pay</span><span>₹${c.total}</span></div>${hint ? `<div class="mu" style="display:block">${hint}</div>` : ""}</div>
   <div class="err" id="err"></div>
   <button class="big" data-a="place">Place order · ₹${c.total}</button></div>`;
 }
@@ -201,14 +206,14 @@ async function place() {
     if (d > need) { err.textContent = mode === "delivery" ? `Sorry, you are ${d.toFixed(1)} km away. We deliver only within ${need} km.` : `Dine-in orders can be placed only from inside the restaurant (you are ${d.toFixed(1)} km away).`; return; }
     err.textContent = "";
   }
-  const items = R.menu.map((m, i) => ({ n: m.n, p: m.p, q: cart[i] || 0 })).filter(x => x.q);
+  const items = R.menu.map((m, i) => ({ n: m.n, p: priceOf(m), rp: m.p, q: cart[i] || 0 })).filter(x => x.q);
   const useReward = !!(redeem && L && L.avail);
   const btn = document.querySelector('[data-a="place"]'); btn.disabled = true; btn.textContent = "Sending…";
   try {
     const ref = doc(collection(db, "orders")), code = String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
     const bt = writeBatch(db);
     bt.set(ref, {
-      uid: user.uid, cname: user.displayName || F.name || user.phoneNumber || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, total: c.total,
+      uid: user.uid, cname: user.displayName || F.name || user.phoneNumber || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, pf: c.pf, total: c.total,
       name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
       upi: R.upi || "", paid: false, estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: orderLoc, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
     if (mode === "delivery") bt.set(doc(db, "orderCodes", ref.id), { uid: user.uid, code });   // delivery OTP, readable only by this customer
@@ -235,7 +240,7 @@ function track() {
     ${o.redeem ? `<div class="banner">🎁 Free reward applied: ${esc(o.reward)}</div>` : ""}
     ${otp ? `<div class="card" style="text-align:center"><div class="mu">Delivery OTP</div><div style="font-size:36px;font-weight:900;letter-spacing:10px;margin:4px 0">${esc(otp)}</div><div class="mu">Tell this OTP to the delivery partner only when you receive your order.</div></div>` : ""}
     ${sOf(o) === "cancelled" ? `<div class="card err">❌ This order was cancelled.</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= si ? "done" : ""}"><span class="dot">${i <= si ? "✓" : ""}</span><span style="font-weight:${i === si ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
-    ${sOf(o) === "out_for_delivery" && o.mode === "delivery" ? `<div class="card"><b>📍 Live tracking</b><div id="map" style="height:260px;border-radius:12px;margin-top:8px"></div><div class="mu" id="gt">Waiting for the delivery partner location…</div></div>` : ""}
+    ${sOf(o) === "out_for_delivery" && o.mode === "delivery" ? `<div class="card"><b><span class="pulse"></span>Live tracking</b><div id="map" style="height:260px;border-radius:12px;margin-top:8px"></div><div class="mu" id="gt">Waiting for the delivery partner location…</div></div>` : ""}
     ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery partner)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
     <div class="card mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
     ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a> ` : ""}

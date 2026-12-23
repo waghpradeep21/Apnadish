@@ -142,3 +142,49 @@ body.home{padding-bottom:170px}
 .sect{font-size:12px;font-weight:800;color:var(--mu);text-transform:uppercase;letter-spacing:.6px;margin:18px 0 8px}
 .danger{border-color:#e03131;color:#e03131;width:100%}
 .kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--bd);font-size:14px}.kv:last-child{border-bottom:0}.kv span:first-child{color:var(--mu)}.kv span:last-child{text-align:right;font-weight:600}
+
+.hide{display:none!important}
+
+/* ===== ApnaDish theme: Orange #F45B25 · Deep Green #183B2B · Cream #FFF8EF · Dark #101A15 (light + dark) ===== */
+:root{--bg:#FFF8EF;--card:#FFFFFF;--tx:#183B2B;--mu:#5F7A6C;--ac:#F45B25;--ok:#1F7A4F;--okbg:rgba(31,122,79,.12);--bd:#EEDFC8;--cart:#183B2B;--cream:#FFF8EF;--sh:0 3px 14px rgba(24,59,43,.10);--hero:linear-gradient(135deg,#F45B25,#FF8A4C);--rh:linear-gradient(135deg,#183B2B,#24543F);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101A15;--card:#172820;--tx:#FFF8EF;--mu:#A5B5AB;--ac:#F45B25;--ok:#3DBB7E;--okbg:rgba(61,187,126,.14);--bd:#26382E;--cart:#1E5A41;--sh:0 3px 14px rgba(0,0,0,.45);--hero:linear-gradient(135deg,#F45B25,#C4410F);--rh:linear-gradient(135deg,#183B2B,#0F2A1E);color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101A15;--card:#172820;--tx:#FFF8EF;--mu:#A5B5AB;--ac:#F45B25;--ok:#3DBB7E;--okbg:rgba(61,187,126,.14);--bd:#26382E;--cart:#1E5A41;--sh:0 3px 14px rgba(0,0,0,.45);--hero:linear-gradient(135deg,#F45B25,#C4410F);--rh:linear-gradient(135deg,#183B2B,#0F2A1E);color-scheme:dark}
+body{background:var(--bg);color:var(--tx)}
+a{color:var(--ac)}
+.hero,.shead{background:var(--hero)}
+.rhead{background:var(--rh)}
+.sbox,.vtog{background:var(--cream)}
+.sbox input{color:#183B2B}
+.vtog{color:#1F7A4F}
+.tabs button.on{background:var(--ac);color:#fff}
+.addb{background:var(--ac);color:#fff;border:0;box-shadow:0 3px 8px rgba(244,91,37,.35)}
+.stp{background:var(--ac);color:#fff;border:0}.stp button{color:#fff}
+.cartbar,.mcb{background:var(--cart);color:#FFF8EF}
+.banner{background:var(--okbg);color:var(--ok)}
+.sw input:checked+i,.tg input:checked+i{background:var(--ok)}
+.s-delivered,.s-served{border-left-color:var(--ok)}
+.p-delivered,.p-served{color:var(--ok)}
+.rb2,.mcn a,.done .dot{color:inherit}
+.rb2{color:var(--ok)}
+.done .dot{background:var(--ok);color:#fff}
+.bn.on,.cat.on{color:var(--ac)}
+.cat.on .cimg{border-color:var(--ac)}
+.chip.on{background:var(--tx);color:var(--bg);border-color:var(--tx)}
+.card{border-color:var(--bd)}
+#splash{background:#FFF8EF;color:#183B2B}
+#splash .sp-w{color:#5F7A6C}#splash .sp-n{color:#F45B25}
+.qrc .qt{color:#F45B25}
+button,.btn{transition:transform .12s ease,background .15s ease,opacity .15s ease}
+button:active,.btn:active{transform:scale(.96)}
+.pulse{display:inline-block;width:10px;height:10px;border-radius:50%;background:#e03131;margin-right:7px;animation:pl 1.4s ease-in-out infinite}
+@keyframes pl{0%{box-shadow:0 0 0 0 rgba(224,49,49,.55)}70%{box-shadow:0 0 0 9px rgba(224,49,49,0)}100%{box-shadow:0 0 0 0 rgba(224,49,49,0)}}
+
+/* ApnaDish customer home refresh */
+body.home{max-width:520px;background:var(--bg);padding-left:14px;padding-right:14px}
+.shead{background:var(--card);color:var(--tx);border-radius:0 0 20px 20px;padding:14px 14px 16px;border-bottom:1px solid var(--bd);box-shadow:var(--sh)}
+.shead .brand{margin-bottom:13px}.shead .loc{color:var(--mu);opacity:1}.theme-mini{border:1px solid var(--bd);color:var(--tx);background:var(--bg);padding:0 10px;min-height:34px;font-size:12px}
+.srow{display:block}.sbox{background:var(--bg);border:1px solid var(--bd);border-radius:14px;min-height:48px;color:var(--mu)}.sbox input{background:transparent;color:var(--tx);font-size:14px}.sbox input::placeholder{color:var(--mu)}
+.banner-wrap{position:relative;margin:12px 0 18px}.ad-banner{height:190px;border-radius:19px;background-size:cover;background-position:center;overflow:hidden;color:#fff;display:flex;align-items:center;padding:18px 20px;box-shadow:var(--sh);cursor:pointer}.ad-copy{max-width:72%;text-shadow:0 1px 5px rgba(0,0,0,.18)}.ad-copy small{display:inline-block;background:#16834b;color:white;padding:4px 9px;border-radius:20px;font-weight:800;font-size:10px;margin-bottom:7px}.ad-copy h2{font-size:27px;line-height:1.02;margin:0 0 6px;color:white}.ad-copy p{font-size:12px;margin:0 0 12px;color:white}.ad-cta{display:inline-block;background:#063c2c;color:#fff;border-radius:9px;padding:9px 14px;font-size:11px;font-weight:900;text-shadow:none}.ad-empty{background:linear-gradient(115deg,#f45b25,#ff9b26);justify-content:space-between}.ad-empty span{font-size:64px}.ad-arrow{position:absolute;top:76px;width:30px;min-height:34px;border:0;border-radius:50%;background:rgba(255,255,255,.92);color:#173d2d;font-size:25px;padding:0;z-index:2}.ad-arrow.prev{left:7px}.ad-arrow.next{right:7px}.ad-dots{display:flex;justify-content:center;gap:6px;padding-top:8px}.ad-dot{width:7px;min-height:7px;height:7px;border:0;border-radius:10px;background:#b9b9b9;padding:0}.ad-dot.on{width:19px;background:var(--ac)}
+body.home h3{display:flex;align-items:center;justify-content:space-between;margin:18px 0 10px;font-size:16px;color:var(--tx)}.see-all{font-size:12px;color:var(--ac);font-weight:700;cursor:pointer}.category-scroll{gap:10px;padding-bottom:5px}.cat{width:76px;white-space:normal}.cimg{width:68px;height:68px;border-radius:16px;border:1px solid var(--bd);background:var(--card);font-size:34px}.cat.on .cimg{border:2px solid var(--ac);background:var(--card)}
+.pcard{width:166px;background:var(--card);border:1px solid var(--bd);border-radius:15px;padding:0 0 9px;overflow:hidden;box-shadow:var(--sh)}.pimg{height:135px;border-radius:0;margin-bottom:8px}.pimg .em{font-size:60px}.pcard>b,.pcard>.mu{display:block;margin-left:9px;margin-right:9px}.pcard>b{font-size:13px}.pcard .mu{font-size:11px;margin-top:4px}.rcard{overflow:hidden;padding:0}.rimg{min-height:120px;display:grid;place-items:center}.rb{padding:10px}.rb>b{font-size:15px}.rcard .of{font-size:11px;margin-top:5px;color:var(--ac)}
+@media(prefers-color-scheme:dark){.shead{background:var(--card)}.sbox{background:var(--bg)}.ad-arrow{background:#e9eee9}}

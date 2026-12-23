@@ -1,11 +1,11 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { getAuth, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { firebaseConfig } from "./firebase-config.js";
 export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const auth = getAuth(app);
-setPersistence(auth, browserLocalPersistence).catch(() => {});   // stay logged in on this phone (no OTP every time)
+// Login is stored on this phone by Firebase by default, so customers stay logged in across pages (do NOT call setPersistence at startup, it can log users out between pages).
 export const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 export const kind = o => (o.mode === "delivery" ? "delivery" : "dinein");
 export const FLOW = {
@@ -20,8 +20,10 @@ export const isFinal = o => { const s = sOf(o); return s === "delivered" || s ==
 export const isOpen = o => !isFinal(o) && sOf(o) !== "cancelled";
 export const stepName = o => LABEL[sOf(o)] || "";
 export const next = o => { const f = FLOW[kind(o)], i = f.indexOf(sOf(o)); return i >= 0 && i < f.length - 1 ? f[i + 1] : null; };
-// Platform fee: 10% of monthly sales if sales > 10000, otherwise the restaurant's flat monthly plan
-export const fee = (sales, flat) => (sales > 10000 ? Math.round(sales * 0.1) : (flat || 499));
+// Commission charged to restaurants on completed orders (percent), and item value of an order
+export const commission = (sales, pct = 15) => Math.round(sales * pct / 100);
+export const itemSales = o => o.sub ?? Math.max(0, (o.total || 0) - (o.fee || 0) - (o.pf || 0));
+export const fee = sales => commission(sales);
 export const isGoogle = u => !!u && u.providerData.some(p => p.providerId === "google.com");
 export const dayStr = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 export const isCustomer = u => !!u && (!!u.phoneNumber || u.providerData.some(p => p.providerId === "google.com"));
