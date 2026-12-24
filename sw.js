@@ -1,5 +1,5 @@
-const V = "apnadish-v4";
-const CORE = ["./", "index.html", "delivery.html", "admin.html", "style.css", "offline.html", "icon-192.png"];
+const V = "apnadish-v5";
+const CORE = ["./", "index.html", "delivery.html", "milk.html", "admin.html", "style.css", "offline.html", "icon-192.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
 });

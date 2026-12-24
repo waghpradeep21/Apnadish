@@ -27,10 +27,6 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isAdmin();
     }
-    match /banners/{banner} {
-      allow read: if true;
-      allow create, update, delete: if isAdmin();
-    }
     match /restaurants/{r} {
       allow read: if true;
       allow create, delete: if isAdmin();
@@ -38,6 +34,10 @@ service cloud.firestore {
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['menu','open','blocked','mustChange']));
+    }
+    match /banners/{bannerId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
     }
     match /orders/{o} {
       allow create: if request.auth != null
@@ -82,6 +82,37 @@ service cloud.firestore {
                     && request.resource.data.uid == request.auth.uid
                     && request.resource.data.code.matches('^[0-9]{4}$');
       allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+
+    match /milkOrders/{orderId} {
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider in ['google.com','phone']
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.plan == 'one'
+                    && request.resource.data.quantityMl in [500, 1000]
+                    && request.resource.data.unitPrice in [45, 90]
+                    && request.resource.data.deliveryFee == 10
+                    && request.resource.data.total == request.resource.data.unitPrice + 10
+                    && request.resource.data.days == 1
+                    && request.resource.data.freeMilkDays == 0;
+      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+    match /milkSubscriptions/{subscriptionId} {
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider in ['google.com','phone']
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.plan in ['weekly','monthly']
+                    && request.resource.data.quantityMl in [500, 1000]
+                    && request.resource.data.unitPrice in [45, 90]
+                    && request.resource.data.deliveryFee == 0
+                    && request.resource.data.days == (request.resource.data.plan == 'monthly' ? 30 : 7)
+                    && request.resource.data.freeMilkDays == (request.resource.data.plan == 'monthly' ? 2 : 0)
+                    && request.resource.data.total == request.resource.data.unitPrice * (request.resource.data.days - request.resource.data.freeMilkDays);
+      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow update, delete: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
     }
     match /tracking/{oid} {
       allow read: if request.auth != null

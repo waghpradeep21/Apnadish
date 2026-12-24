@@ -2,10 +2,13 @@ import { db, auth, esc, sOf, isFinal, isOpen, next, stepName, commission, itemSa
 import { firebaseConfig, ADMIN_EMAIL, USER_DOMAIN } from "./firebase-config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
+import { collection, query, where, getDocs, getDoc, doc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, serverTimestamp, addDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { enableSound, ring, isOn, silence, testSound } from "./alarm.js";
 
 const app = document.getElementById("app"), $ = id => document.getElementById(id);
+const storage = getStorage();
+let adminBanners = [], editingBannerId = null;
 const sauth = getAuth(initializeApp(firebaseConfig, "sec"));   // second auth, only used to create logins
 const toEmail = s => { s = s.trim().toLowerCase(); return s.includes("@") ? s : s + "@" + USER_DOMAIN; };
 const base = location.origin + location.pathname.replace(/[^/]*$/, "");
@@ -107,20 +110,6 @@ function superDash() {
   <input id="sq" placeholder="🔍 Search restaurant, link id or username" value="${esc(aq)}">
   <div class="row" style="margin-bottom:8px"><div class="chips" id="sf" style="padding:0"></div><select id="ss" style="width:auto;margin:0"><option value="sales">Top sales</option><option value="orders">Most orders</option><option value="name">Name A-Z</option></select></div>
   <div id="list"><div class="mu">Loading…</div></div>
-  <details class="card" open><summary><b>🖼️ Customer home banner management</b></summary>
-    <div class="mu" style="margin:4px 0 10px">Add or edit promotional banners shown below the customer search bar. Changes sync live to the ApnaDish customer app.</div>
-    <input id="bn-id" type="hidden"><label>Banner title</label><input id="bn-title" placeholder="30% OFF ON BIRYANI">
-    <label>Subtitle</label><input id="bn-sub" placeholder="Delicious food, delivered fresh!">
-    <label>Banner image URL (https image)</label><input id="bn-img" placeholder="https://...">
-    <label>Small tag</label><input id="bn-tag" placeholder="HOT DEAL">
-    <label>Button text</label><input id="bn-btn" placeholder="ORDER NOW">
-    <label>Click action</label><select id="bn-type"><option value="none">No action</option><option value="restaurant">Open restaurant</option><option value="category">Open food category</option><option value="url">Open website URL</option></select>
-    <label>Restaurant ID (for restaurant action)</label><input id="bn-rid" placeholder="restaurant link ID">
-    <label>Category (for category action; e.g. Biryani, Shawarma, Pizza)</label><input id="bn-cat" placeholder="Biryani">
-    <label>Website URL (for website action)</label><input id="bn-url" placeholder="https://...">
-    <div class="row"><div style="flex:1"><label>Display order</label><input id="bn-order" type="number" value="1"></div><div style="flex:1"><label>Active</label><select id="bn-active"><option value="1">Active</option><option value="0">Inactive</option></select></div></div>
-    <div class="row"><button id="bn-save" class="act">Save banner</button><button id="bn-clear">Clear form</button></div><div class="err" id="bn-msg"></div><div id="bn-list" style="margin-top:10px">Loading banners…</div>
-  </details>
   <details class="card"><summary><b>⚙️ Platform settings (fees and commission)</b></summary>
     <label>Customer platform fee applies on home delivery orders below ₹</label><input id="ps-th" type="number" value="${PLAT.pfBelow}">
     <label>Platform fee % of order value (0 = off)</label><input id="ps-pct" type="number" step="0.5" value="${PLAT.pfPct}">
@@ -130,11 +119,31 @@ function superDash() {
     <input id="cn" placeholder="Restaurant name"><input id="cid" placeholder="Link id (letters, e.g. dawath)" autocapitalize="none"><input id="cwa" placeholder="Restaurant phone with 91">
     <input id="cu" placeholder="Login username" autocapitalize="none"><input id="cp" placeholder="Temporary password (6+)"><input id="cf" type="number" placeholder="Monthly plan fee ₹ (default 499)">
     <button class="big" id="mk">Create</button><div class="err" id="er"></div></details>
+  <details class="card" id="banner-admin" open><summary><b>🖼️ Customer home banners</b></summary>
+    <div class="mu" style="margin:4px 0 10px">Choose an image from your phone gallery. It uploads to Firebase Storage and the banner is saved in Firestore.</div>
+    <label>Banner title</label><input id="bn-title" placeholder="30% OFF ON BIRYANI">
+    <label>Subtitle</label><input id="bn-sub" placeholder="Delicious food, delivered fresh!">
+    <label>Button text</label><input id="bn-btn" placeholder="ORDER NOW" value="ORDER NOW">
+    <label>Click destination URL (optional)</label><input id="bn-url" type="url" placeholder="https://... or delivery.html">
+    <label>Banner image (JPG, PNG or WEBP)</label><input id="bn-file" type="file" accept="image/jpeg,image/png,image/webp">
+    <img id="bn-preview" alt="Banner preview" style="display:none;width:100%;max-height:180px;object-fit:cover;border-radius:12px;margin:4px 0 8px">
+    <label>Display order (smaller number first)</label><input id="bn-order" type="number" min="0" value="1">
+    <label style="display:flex;align-items:center;gap:8px"><input id="bn-active" type="checkbox" checked style="width:auto;margin:0"> Active – show to customers</label>
+    <button class="big" id="bn-save">Upload & save banner</button><button id="bn-cancel" style="width:100%;margin-top:7px;display:none">Cancel edit</button><div class="mu" id="bn-msg" style="margin-top:7px"></div>
+    <div class="sect">Saved banners</div><div id="bn-list"><div class="mu">Loading banners…</div></div>
+  </details>
+  <details class="card" id="milk-admin" open><summary><b>🥛 ApnaDish Milk – Orders & Subscriptions</b></summary>
+    <div class="tiles" id="milk-tiles" style="margin:10px 0"></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button data-milk-tab="orders" class="chip on">One-time orders</button><button data-milk-tab="subs" class="chip">Subscriptions</button><button id="milk-refresh" class="chip">Refresh</button></div>
+    <div id="milk-admin-list" class="mu">Loading milk orders…</div>
+  </details>
   <details class="card"><summary><b>🎨 Appearance</b></summary>${window.ApnaTheme ? ApnaTheme.html() : ""}</details>
   <details class="card"><summary><b>🔑 Change my password</b></summary>${pwHTML("a")}</details>
   <div class="card mu">Home delivery page:<br><b style="word-break:break-all">${esc(base)}delivery.html</b></div>`;
   $("ss").value = asort;
   $("out").onclick = () => signOut(auth); $("ago").onclick = () => changePw("a"); $("mk").onclick = createRest;
+  setupBannerAdmin();
+  setupMilkAdmin();
   $("ps-save").onclick = async () => {
     const v = { pfBelow: Math.max(0, +$("ps-th").value || 0), pfPct: Math.max(0, +$("ps-pct").value || 0), commission: Math.max(0, +$("ps-com").value || 0) };
     try { await setDoc(doc(db, "settings", "platform"), v, { merge: true }); PLAT = { ...PLAT, ...v }; $("ps-m").textContent = "Saved ✓"; load(); } catch (e) { $("ps-m").textContent = "Could not save."; }
@@ -149,36 +158,126 @@ function superDash() {
     await updateDoc(doc(db, "restaurants", t.dataset.act), { active: t.dataset.to === "1" }); load();
   });
   load();
-  const clearBannerForm = () => { ["bn-id","bn-title","bn-sub","bn-img","bn-tag","bn-btn","bn-rid","bn-cat","bn-url"].forEach(k => $(k).value = ""); $("bn-type").value = "none"; $("bn-order").value = "1"; $("bn-active").value = "1"; };
-  const renderBanners = async () => {
-    try {
-      const snap = await getDocs(collection(db, "banners"));
-      const rows = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (a.order || 0) - (b.order || 0));
-      $("bn-list").innerHTML = rows.map(b => `<div class="card"><div class="row"><b>${esc(b.title || "Untitled banner")}</b><span class="pill ${b.active === false ? "p-cancelled" : "p-served"}">${b.active === false ? "Inactive" : "Active"}</span></div><div class="mu">${esc(b.subtitle || "")} · Order ${b.order || 0}</div><div class="row" style="margin-top:8px"><button data-bedit="${b.id}">Edit</button><button data-btoggle="${b.id}" data-active="${b.active === false ? "1" : "0"}">${b.active === false ? "Activate" : "Deactivate"}</button><button class="danger" data-bdelete="${b.id}">Delete</button></div></div>`).join("") || `<div class="mu">No banners created yet.</div>`;
-    } catch (e) { $("bn-list").textContent = "Could not load banners. Check Firestore rules."; }
-  };
-  $("bn-clear").onclick = clearBannerForm;
-  $("bn-save").onclick = async () => {
-    const id = $("bn-id").value.trim(), title = $("bn-title").value.trim(), type = $("bn-type").value;
-    if (!title) { $("bn-msg").textContent = "Enter a banner title."; return; }
-    const data = { title, subtitle: $("bn-sub").value.trim(), imageUrl: $("bn-img").value.trim(), tag: $("bn-tag").value.trim(), buttonText: $("bn-btn").value.trim() || "ORDER NOW", restaurantId: type === "restaurant" ? $("bn-rid").value.trim() : "", category: type === "category" ? $("bn-cat").value.trim() : "", targetUrl: type === "url" ? $("bn-url").value.trim() : "", order: Math.max(0, +$("bn-order").value || 0), active: $("bn-active").value === "1", updatedAt: serverTimestamp() };
-    try { if (id) await updateDoc(doc(db, "banners", id), data); else await setDoc(doc(collection(db, "banners")), { ...data, createdAt: serverTimestamp() }); $("bn-msg").textContent = "Banner saved. Customer app will update automatically."; clearBannerForm(); renderBanners(); }
-    catch (e) { $("bn-msg").textContent = "Save failed: " + (e.code || e.message); }
-  };
-  $("bn-list").addEventListener("click", async e => {
-    const b = e.target.closest("[data-bedit],[data-btoggle],[data-bdelete]"); if (!b) return;
-    const id = b.dataset.bedit || b.dataset.btoggle || b.dataset.bdelete, ref = doc(db, "banners", id);
-    try {
-      const snap = await getDoc(ref); if (!snap.exists()) return;
-      const d = snap.data();
-      if (b.dataset.bedit) {
-        $("bn-id").value = id; $("bn-title").value = d.title || ""; $("bn-sub").value = d.subtitle || ""; $("bn-img").value = d.imageUrl || ""; $("bn-tag").value = d.tag || ""; $("bn-btn").value = d.buttonText || ""; $("bn-rid").value = d.restaurantId || ""; $("bn-cat").value = d.category || ""; $("bn-url").value = d.targetUrl || ""; $("bn-order").value = d.order || 0; $("bn-active").value = d.active === false ? "0" : "1"; $("bn-type").value = d.restaurantId ? "restaurant" : d.category ? "category" : d.targetUrl ? "url" : "none"; $("bn-title").focus();
-      } else if (b.dataset.btoggle) { await updateDoc(ref, { active: b.dataset.active === "1", updatedAt: serverTimestamp() }); renderBanners(); }
-      else if (b.dataset.bdelete && confirm("Delete this banner?")) { await deleteDoc(ref); renderBanners(); }
-    } catch (e) { $("bn-msg").textContent = "Action failed: " + (e.code || e.message); }
-  });
-  renderBanners();
 }
+let milkAdminTab = "orders", milkOrdersCache = [], milkSubsCache = [];
+async function setupMilkAdmin() {
+  const box = $("milk-admin-list"); if (!box) return;
+  document.querySelectorAll("[data-milk-tab]").forEach(b => b.onclick = () => {
+    milkAdminTab = b.dataset.milkTab;
+    document.querySelectorAll("[data-milk-tab]").forEach(x => x.classList.toggle("on", x === b));
+    renderMilkAdmin();
+  });
+  $("milk-refresh").onclick = loadMilkAdmin;
+  box.addEventListener("click", async e => {
+    const b = e.target.closest("[data-milk-update],[data-milk-paid]"); if (!b) return;
+    const isSub = b.dataset.collection === "milkSubscriptions", id = b.dataset.milkUpdate || b.dataset.milkPaid;
+    const col = isSub ? "milkSubscriptions" : "milkOrders";
+    try {
+      if (b.dataset.milkPaid) await updateDoc(doc(db,col,id), { paid: true, paymentStatus: "paid", paidAt: serverTimestamp() });
+      else await updateDoc(doc(db,col,id), { status: b.dataset.status, updatedAt: serverTimestamp() });
+      await loadMilkAdmin();
+    } catch(err) { alert("Could not update milk record: " + (err.code || err.message)); }
+  });
+  await loadMilkAdmin();
+}
+async function loadMilkAdmin() {
+  const box = $("milk-admin-list"); if (!box) return;
+  box.textContent = "Loading milk orders and subscriptions…";
+  try {
+    const [os, ss] = await Promise.all([getDocs(collection(db,"milkOrders")), getDocs(collection(db,"milkSubscriptions"))]);
+    milkOrdersCache = os.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
+    milkSubsCache = ss.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
+    const all=[...milkOrdersCache,...milkSubsCache];
+    const pending=all.filter(x=>["pending","confirmed","active"].includes(x.status)).length;
+    const revenue=all.filter(x=>x.paid===true||x.paymentStatus==="paid").reduce((n,x)=>n+(Number(x.total)||0),0);
+    $("milk-tiles").innerHTML=`<div class="tile"><b>${milkOrdersCache.length}</b><span>One-time orders</span></div><div class="tile"><b>${milkSubsCache.length}</b><span>Subscriptions</span></div><div class="tile"><b>${pending}</b><span>Active / pending</span></div><div class="tile"><b>₹${revenue.toLocaleString("en-IN")}</b><span>Paid total</span></div>`;
+    renderMilkAdmin();
+  } catch(e) { box.textContent="Could not load milk records ("+(e.code||e.message)+"). Check Firestore rules."; }
+}
+function renderMilkAdmin() {
+  const box=$("milk-admin-list"); if(!box)return;
+  const rows=milkAdminTab==="orders"?milkOrdersCache:milkSubsCache;
+  if(!rows.length){box.innerHTML=`<div class="card mu">No ${milkAdminTab==="orders"?"one-time milk orders":"milk subscriptions"} found.</div>`;return;}
+  box.innerHTML=rows.map(x=>{
+    const sub=milkAdminTab==="subs", date=x.startDate||"-", paid=x.paid===true||x.paymentStatus==="paid";
+    const status=String(x.status||"pending");
+    const dateTxt=x.createdAt?.seconds?new Date(x.createdAt.seconds*1000).toLocaleString("en-IN"):"";
+    return `<article class="card" style="margin:9px 0;padding:12px"><div class="row"><b>${esc(x.customerName||"Customer")}</b><span class="pill">${esc(status)}</span></div>
+      <div class="mu">${esc(x.phone||"")} · ${esc(x.quantityMl===1000?"1 Litre":"500 ml")} · ${esc(x.deliverySlot||"Morning")}</div>
+      <div style="margin:7px 0"><b>₹${Number(x.total||0).toLocaleString("en-IN")}</b> · ${esc(sub?(x.plan||"")+" / "+(x.days||0)+" days":"One-time order")} · ${paid?"Paid":"Payment pending"}</div>
+      <div class="mu">${esc(x.address||"")}<br>Start: ${esc(date)} ${dateTxt?"· Placed: "+esc(dateTxt):""}</div>
+      ${sub?`<div class="mu">Free milk days: ${Number(x.freeMilkDays||0)} · Free delivery · ${Number(x.quantityMl||500)} ml per day</div>`:`<div class="mu">Delivery fee: ₹${Number(x.deliveryFee||10)}</div>`}
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px"><select data-status-select="${x.id}" data-collection="${sub?"milkSubscriptions":"milkOrders"}" style="flex:1;min-width:140px;margin:0"><option value="pending" ${status==="pending"?"selected":""}>Pending</option><option value="confirmed" ${status==="confirmed"?"selected":""}>Confirmed</option><option value="active" ${status==="active"?"selected":""}>Active</option><option value="delivered" ${status==="delivered"?"selected":""}>Delivered</option><option value="paused" ${status==="paused"?"selected":""}>Paused</option><option value="cancelled" ${status==="cancelled"?"selected":""}>Cancelled</option></select>
+      <button data-milk-update="${x.id}" data-collection="${sub?"milkSubscriptions":"milkOrders"}" data-status="${status}" onclick="this.dataset.status=this.parentElement.querySelector('select').value">Update status</button>
+      ${!paid?`<button data-milk-paid="${x.id}" data-collection="${sub?"milkSubscriptions":"milkOrders"}">Mark paid</button>`:`<span class="pill p-delivered">Paid ✓</span>`}</div></article>`;
+  }).join("");
+}
+
+function setupBannerAdmin() {
+  const file = $("bn-file"), preview = $("bn-preview"), msg = $("bn-msg");
+  if (!file) return;
+  file.onchange = () => {
+    const f = file.files && file.files[0];
+    if (!f) { preview.style.display = "none"; preview.removeAttribute("src"); return; }
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) { msg.textContent = "Please choose a JPG, PNG or WEBP image."; file.value = ""; return; }
+    if (f.size > 8 * 1024 * 1024) { msg.textContent = "Image must be 8 MB or smaller."; file.value = ""; return; }
+    preview.src = URL.createObjectURL(f); preview.style.display = "block"; msg.textContent = "Image selected. It will upload when you save.";
+  };
+  $("bn-save").onclick = saveBanner;
+  $("bn-cancel").onclick = resetBannerForm;
+  $("bn-list").onclick = async e => {
+    const b = e.target.closest("[data-banner-edit],[data-banner-delete],[data-banner-toggle]"); if (!b) return;
+    const item = adminBanners.find(x => x.id === (b.dataset.bannerEdit || b.dataset.bannerDelete || b.dataset.bannerToggle)); if (!item) return;
+    if (b.dataset.bannerEdit) {
+      editingBannerId = item.id; $("bn-title").value = item.title || ""; $("bn-sub").value = item.subtitle || "";
+      $("bn-btn").value = item.buttonText || "ORDER NOW"; $("bn-url").value = item.targetUrl || ""; $("bn-order").value = item.order ?? 1;
+      $("bn-active").checked = item.active !== false; file.value = ""; preview.src = item.imageUrl || ""; preview.style.display = item.imageUrl ? "block" : "none";
+      $("bn-save").textContent = "Save banner changes"; $("bn-cancel").style.display = "block"; msg.textContent = "Editing banner. Choose a new image only if you want to replace it.";
+      $("banner-admin").scrollIntoView({behavior:"smooth",block:"start"});
+    } else if (b.dataset.bannerToggle) {
+      try { await updateDoc(doc(db,"banners",item.id),{active:item.active===false}); await loadAdminBanners(); }
+      catch(err){ msg.textContent = "Could not update banner: "+(err.code||err.message); }
+    } else if (b.dataset.bannerDelete) {
+      if (!confirm("Delete this banner?")) return;
+      try { if (item.storagePath) await deleteObject(storageRef(storage,item.storagePath)).catch(()=>{}); await deleteDoc(doc(db,"banners",item.id)); await loadAdminBanners(); if(editingBannerId===item.id) resetBannerForm(); }
+      catch(err){ msg.textContent = "Could not delete banner: "+(err.code||err.message); }
+    }
+  };
+  loadAdminBanners();
+}
+async function loadAdminBanners() {
+  const box=$("bn-list"); if(!box) return;
+  try {
+    const snap=await getDocs(collection(db,"banners"));
+    adminBanners=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.order||0)-(b.order||0));
+    box.innerHTML=adminBanners.map(x=>`<div class="card" style="padding:9px"><div class="row" style="align-items:flex-start"><img src="${esc(x.imageUrl||"")}" alt="" style="width:96px;height:62px;object-fit:cover;border-radius:9px"><div style="flex:1;min-width:0"><b>${esc(x.title||"Untitled banner")}</b><div class="mu">${esc(x.subtitle||"")}</div><span class="pill ${x.active===false?"p-cancelled":"p-delivered"}">${x.active===false?"Inactive":"Active"}</span></div></div><div class="row" style="margin-top:8px;flex-wrap:wrap"><button data-banner-edit="${x.id}">Edit</button><button data-banner-toggle="${x.id}">${x.active===false?"Activate":"Deactivate"}</button><button data-banner-delete="${x.id}" class="danger">Delete</button></div></div>`).join("")||`<div class="mu">No banners yet. Add your first banner above.</div>`;
+  } catch(e){box.textContent="Could not load banners ("+(e.code||e.message)+"). Check Firestore rules.";}
+}
+async function saveBanner() {
+  const msg=$("bn-msg"), button=$("bn-save"), file=$("bn-file").files?.[0];
+  const title=$("bn-title").value.trim(), subtitle=$("bn-sub").value.trim(), targetUrl=$("bn-url").value.trim();
+  if(!title){msg.textContent="Enter a banner title.";return;}
+  if(!editingBannerId && !file){msg.textContent="Choose a banner image from your phone.";return;}
+  if(targetUrl && !/^(https:\/\/|http:\/\/|\/|\.\/|[a-zA-Z0-9_-]+\.html)/.test(targetUrl)){msg.textContent="Enter a valid website URL or a page in this app.";return;}
+  button.disabled=true; msg.textContent="Uploading image and saving banner…";
+  try {
+    const old=adminBanners.find(x=>x.id===editingBannerId); let imageUrl=old?.imageUrl||"", storagePath=old?.storagePath||"";
+    if(file){
+      if(!/^image\/(jpeg|png|webp)$/.test(file.type)||file.size>8*1024*1024) throw new Error("Choose JPG, PNG or WEBP up to 8 MB.");
+      const safe=file.name.toLowerCase().replace(/[^a-z0-9._-]/g,"-"); storagePath=`banners/${Date.now()}-${safe}`;
+      const uploaded=await uploadBytes(storageRef(storage,storagePath),file,{contentType:file.type}); imageUrl=await getDownloadURL(uploaded.ref);
+      if(old?.storagePath) await deleteObject(storageRef(storage,old.storagePath)).catch(()=>{});
+    }
+    const data={title,subtitle,buttonText:$("bn-btn").value.trim()||"ORDER NOW",targetUrl,imageUrl,storagePath,order:Math.max(0,Number($("bn-order").value)||0),active:$("bn-active").checked,updatedAt:serverTimestamp()};
+    if(editingBannerId) await updateDoc(doc(db,"banners",editingBannerId),data); else await addDoc(collection(db,"banners"),{...data,createdAt:serverTimestamp()});
+    msg.textContent="Banner saved successfully. Customers will receive the update live."; resetBannerForm(); await loadAdminBanners();
+  } catch(e){msg.textContent="Save failed: "+(e.code||e.message||"unknown error")+". Check Firebase Storage setup and rules.";}
+  finally{button.disabled=false;}
+}
+function resetBannerForm(){
+  editingBannerId=null; ["bn-title","bn-sub","bn-url"].forEach(id=>$(id).value=""); $("bn-btn").value="ORDER NOW"; $("bn-order").value="1"; $("bn-active").checked=true; $("bn-file").value=""; $("bn-preview").style.display="none"; $("bn-preview").removeAttribute("src"); $("bn-save").textContent="Upload & save banner"; $("bn-cancel").style.display="none"; $("bn-msg").textContent="";
+}
+
 async function createRest() {
   const g = k => $(k).value.trim(), id = g("cid").toLowerCase().replace(/[^a-z0-9-]/g, ""), un = g("cu").toLowerCase(), er = $("er");
   if (!g("cn") || !id || !un || !g("cp")) { er.textContent = "Fill name, link id, username and password."; return; }
@@ -224,7 +323,7 @@ async function adminEdit(id) {
   const v = x => esc(x ?? "");
   app.innerHTML = `<div class="row"><button id="bk">‹ All restaurants</button><button id="sv" class="act">Save all</button></div>
   <h1>${esc(E.name)}</h1><div class="mu">/${esc(id)} · login: ${esc(E.username || "-")}</div><div class="banner" id="sm0" style="display:none"></div>
-  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Customer home card photo URL (optional https image)</label><input id="e-cover" value="${v(E.coverImage)}" placeholder="https://..."><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
+  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
   <div class="sect">Offers</div><div class="card"><label>One offer per line</label><textarea id="e-off">${esc((E.offers || []).join("\n"))}</textarea></div>
   <div class="sect">Menu prices for home delivery</div><div class="card"><div class="mu" style="margin-bottom:8px">Dine-in (table QR) customers see the restaurant price. Home delivery customers see the delivery price you enter here. Leave blank to use the restaurant price.</div>
     ${E.menu.map((m, i) => `<div class="row" style="padding:6px 0;gap:8px"><span style="flex:1">${m.v === false ? "🔴" : "🟢"} ${esc(m.n)}<div class="mu">Restaurant price: ₹${m.p}</div></span><input id="dp-${i}" type="number" placeholder="₹${m.p}" value="${m.dp > 0 ? m.dp : ""}" style="width:100px;margin:0"></div>`).join("") || `<div class="mu">No menu items yet.</div>`}</div>
@@ -255,7 +354,7 @@ async function adminEdit(id) {
   $("sv").onclick = async () => {
     const g = k => $(k).value, num = (k, d = 0) => (+g(k)) || d;
     const lat = g("e-lat").trim() === "" || !isFinite(+g("e-lat")) ? null : +g("e-lat"), lng = g("e-lng").trim() === "" || !isFinite(+g("e-lng")) ? null : +g("e-lng"), upi = g("e-upi").trim();
-    const data = { name: g("e-name").trim() || E.name, desc: g("e-desc"), coverImage: g("e-cover").trim(), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
+    const data = { name: g("e-name").trim() || E.name, desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
       fee: num("e-fee"), free: num("e-free"), prep: Math.max(1, num("e-prep", 20)), dtime: Math.max(0, num("e-dt", 15)), radius: Math.max(0, num("e-rad")), dineKm: Math.max(0, num("e-dine") / 1000),
       lat, lng, cosLat: lat == null ? null : Math.cos(lat * Math.PI / 180), upi: /^[\w.\-]{2,}@[\w]{2,}$/.test(upi) ? upi : "", rate: g("e-rate").trim() === "" ? null : Math.max(0, +g("e-rate") || 0), menu: E.menu.map((m, i) => ({ ...m, dp: Math.max(0, +($("dp-" + i) ? $("dp-" + i).value : 0) || 0) })),
       loyalty: { every: Math.max(0, Math.floor(num("e-ev"))), reward: g("e-er").trim() } };

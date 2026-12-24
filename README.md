@@ -15,17 +15,9 @@ Setup
 Billing: fee = 10% of completed sales if monthly sales > Rs 10,000, otherwise the restaurant's flat monthly plan (default Rs 499). Collect it yourself (UPI).
 
 
-## Customer home banners (added)
-- Open `admin.html` and sign in using the platform admin account.
-- In the platform admin dashboard, open **Customer home banner management**.
-- Add a title, subtitle, optional HTTPS image URL, tag, button text, display order and active status.
-- Choose an action: open a restaurant by its restaurant link ID, open a category (for example `Biryani` or `Shawarma`), or open a website URL.
-- Save. The customer `delivery.html` home page listens to Firestore `banners` and updates live without a page refresh. Active banners rotate every 4.5 seconds; customers can use arrows, swipe and dots.
-- To show real restaurant photos in **Popular Near You**, edit a restaurant from the platform admin dashboard and set **Customer home card photo URL**.
-- The search placeholder rotates through food examples. The old All / Offers / Fast / Free delivery chips and home-page Veg switch have been removed.
-
-### Firestore rules deployment
-The `firestore.rules` file now includes a `banners` collection rule: customers can read banners, and only the platform admin (email configured in the existing `isAdmin()` rule) can add, edit or delete them. Publish the updated rules in Firebase Console or deploy them with Firebase CLI before using banner management.
-
-### Menu price behaviour
-The restaurant's menu price (`p`) remains the default customer price. The platform admin's optional home-delivery customer price (`dp`) overrides it only when a positive value is entered; leave it blank/zero to keep the restaurant menu price. Dine-in continues to use the restaurant menu price.
+## Customer home banner image upload
+1. In Firebase Console, open Storage and click Get started if Storage has not been enabled yet.
+2. Open Storage > Rules, paste the contents of `storage.rules`, and Publish. This allows public banner image reads and restricts uploads/deletes to the platform admin email configured in `firebase-config.js` / `firestore.rules`.
+3. In Firestore Rules, publish the updated `firestore.rules` file. It adds public read and admin-only write access for the `banners` collection.
+4. Deploy the updated project to Netlify. Sign in to `admin.html` using the platform admin account, open Customer home banners, choose an image from your phone, and save.
+5. Banner images must be JPG, PNG or WEBP and no larger than 8 MB. The customer `delivery.html` home page listens to the `banners` collection in real time and shows active banners with auto-rotation, swipe, arrows and dots.
