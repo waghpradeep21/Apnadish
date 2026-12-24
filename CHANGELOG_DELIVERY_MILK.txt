@@ -1,0 +1,14 @@
+ApnaDish update
+
+Milk page:
+- Added a prominent orange deadline notice near the top of the page.
+- Clarified: book by 9:00 PM on the day before the selected delivery date.
+- The next-day cutoff now closes at 9:00 PM exactly (not one minute after).
+
+Restaurant delivery assignment:
+- A delivery partner with an active delivery cannot be assigned another order in a different area.
+- A second active order can be assigned to the same partner when both drop-off points are within 1 km, or when the normalized delivery addresses match exactly.
+- Active means not delivered, served, or cancelled (per the app's existing isOpen status helper).
+- If location/address data is missing or does not match, the second assignment is blocked to avoid unsafe routing.
+
+Files changed: milk.js, admin.js

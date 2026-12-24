@@ -323,7 +323,7 @@ async function adminEdit(id) {
   const v = x => esc(x ?? "");
   app.innerHTML = `<div class="row"><button id="bk">‹ All restaurants</button><button id="sv" class="act">Save all</button></div>
   <h1>${esc(E.name)}</h1><div class="mu">/${esc(id)} · login: ${esc(E.username || "-")}</div><div class="banner" id="sm0" style="display:none"></div>
-  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
+  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Restaurant logo image URL</label><input id="e-logo" type="url" placeholder="https://... logo image link" value="${v(E.logoUrl)}"><div class="mu">Paste a public image URL (square PNG/JPG/WebP recommended). Customers will see this logo on restaurant cards.</div><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
   <div class="sect">Offers</div><div class="card"><label>One offer per line</label><textarea id="e-off">${esc((E.offers || []).join("\n"))}</textarea></div>
   <div class="sect">Menu prices for home delivery</div><div class="card"><div class="mu" style="margin-bottom:8px">Dine-in (table QR) customers see the restaurant price. Home delivery customers see the delivery price you enter here. Leave blank to use the restaurant price.</div>
     ${E.menu.map((m, i) => `<div class="row" style="padding:6px 0;gap:8px"><span style="flex:1">${m.v === false ? "🔴" : "🟢"} ${esc(m.n)}<div class="mu">Restaurant price: ₹${m.p}</div></span><input id="dp-${i}" type="number" placeholder="₹${m.p}" value="${m.dp > 0 ? m.dp : ""}" style="width:100px;margin:0"></div>`).join("") || `<div class="mu">No menu items yet.</div>`}</div>
@@ -354,7 +354,7 @@ async function adminEdit(id) {
   $("sv").onclick = async () => {
     const g = k => $(k).value, num = (k, d = 0) => (+g(k)) || d;
     const lat = g("e-lat").trim() === "" || !isFinite(+g("e-lat")) ? null : +g("e-lat"), lng = g("e-lng").trim() === "" || !isFinite(+g("e-lng")) ? null : +g("e-lng"), upi = g("e-upi").trim();
-    const data = { name: g("e-name").trim() || E.name, desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
+    const data = { name: g("e-name").trim() || E.name, logoUrl: g("e-logo").trim(), desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
       fee: num("e-fee"), free: num("e-free"), prep: Math.max(1, num("e-prep", 20)), dtime: Math.max(0, num("e-dt", 15)), radius: Math.max(0, num("e-rad")), dineKm: Math.max(0, num("e-dine") / 1000),
       lat, lng, cosLat: lat == null ? null : Math.cos(lat * Math.PI / 180), upi: /^[\w.\-]{2,}@[\w]{2,}$/.test(upi) ? upi : "", rate: g("e-rate").trim() === "" ? null : Math.max(0, +g("e-rate") || 0), menu: E.menu.map((m, i) => ({ ...m, dp: Math.max(0, +($("dp-" + i) ? $("dp-" + i).value : 0) || 0) })),
       loyalty: { every: Math.max(0, Math.floor(num("e-ev"))), reward: g("e-er").trim() } };
@@ -493,11 +493,38 @@ function showOrders() {
   document.querySelectorAll("[data-paid]").forEach(b => b.onclick = () => { b.disabled = true; updateDoc(doc(db, "orders", b.dataset.paid), { paid: true }); });
   document.querySelectorAll("[data-odel]").forEach(b => b.onclick = () => { if (confirm("Delete this cancelled order permanently?")) deleteDoc(doc(db, "orders", b.dataset.odel)); });
   document.querySelectorAll("[data-blk]").forEach(b => b.onclick = () => { updateDoc(doc(db, "restaurants", rid), { blocked: arrayUnion(b.dataset.blk) }); b.textContent = "Blocked"; });
-  document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = () => {
+  document.querySelectorAll("[data-boy]").forEach(sel => sel.onchange = async () => {
+    const orderId = sel.dataset.boy, current = ORD.find(x => x.id === orderId);
     const b = sel.value === "" ? null : R.boys[+sel.value];
-    updateDoc(doc(db, "orders", sel.dataset.boy), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null, boyAck: false });
+    if (b && current) {
+      const active = ORD.filter(x => x.id !== orderId && x.mode === "delivery" && x.boy && x.boy.ph === b.ph && isOpen(x));
+      const nearby = active.every(x => sameDeliveryArea(x, current));
+      if (active.length && !nearby) {
+        alert(`${b.n} already has an active delivery in another area. Assign this order after that delivery is completed, or choose another delivery boy. Same/nearby location orders (within 1 km) can be grouped.`);
+        sel.value = current.boy ? String(R.boys.findIndex(x => x.ph === current.boy.ph)) : "";
+        return;
+      }
+    }
+    try { await updateDoc(doc(db, "orders", orderId), { boy: b ? { n: b.n, ph: b.ph } : null, boyUid: b && b.uid ? b.uid : null, boyAck: false }); }
+    catch (e) { alert("Could not assign delivery boy: " + (e.code || e.message)); }
   });
 }
+
+// Orders can be batched for one delivery partner only when their drop-off points
+// are close (1 km) or their normalized addresses match exactly.
+function sameDeliveryArea(a, b) {
+  const al = a.loc, bl = b.loc;
+  if (al && bl && Number.isFinite(+al.lat) && Number.isFinite(+al.lng) && Number.isFinite(+bl.lat) && Number.isFinite(+bl.lng)) {
+    const rad = n => n * Math.PI / 180, dLat = rad(+bl.lat - +al.lat), dLng = rad(+bl.lng - +al.lng);
+    const h = Math.sin(dLat/2)**2 + Math.cos(rad(+al.lat))*Math.cos(rad(+bl.lat))*Math.sin(dLng/2)**2;
+    const km = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1-h));
+    return km <= 1;
+  }
+  const norm = v => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "").trim();
+  const aa = norm(a.addr || a.address), ba = norm(b.addr || b.address);
+  return !!aa && aa === ba;
+}
+
 function card(o) {
   const s = sOf(o), nx = next(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10), open = isOpen(o);
   const t = o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
