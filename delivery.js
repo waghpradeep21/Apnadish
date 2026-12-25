@@ -33,7 +33,7 @@ function filtered() {
   return list.filter(r => {
     const names = (r.menu || []).map(m => String(m.n || "").toLowerCase());
     if (t && !(String(r.name || "").toLowerCase().includes(t) || names.some(n => n.includes(t)))) return false;
-    if (ck.length && !names.some(n => ck.some(k => n.includes(k)))) return false;
+    if (ck.length && !names.some(n => ck.some(k => k === "tea" ? /\btea\b/.test(n) : n.includes(k)))) return false;
     return true;
   });
 }
@@ -57,7 +57,7 @@ const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" st
 function feedFood() {
   const rs = filtered().slice().sort((a, b) => (a.open === false) - (b.open === false));
   return `${bannerHTML()}
-  <h3>Explore Categories <span class="see-all" data-a="clear-cat">See all</span></h3><div class="hscroll category-scroll">${CATS.map(c => `<button class="cat ${kw === c[0] ? "on" : ""}" data-a="${c[0] === "Milk" ? "milk" : "kw"}" data-k="${c[0]}"><div class="cimg"><img src="${c[1]}" alt="${c[0]}" loading="lazy"></div>${c[0]}</button>`).join("")}</div>
+  <h3>Explore Categories <span class="see-all" data-a="clear-cat">See all</span></h3><div class="hscroll category-scroll">${CATS.map(c => `<button class="cat ${kw === c[0] ? "on" : ""}" data-a="${c[0] === "Milk" ? "milk" : "kw"}" data-k="${c[0]}"><div class="cimg"><img src="${c[1]}" alt="${c[0]}" onerror="if(!this.dataset.f){this.dataset.f=1;this.src=this.getAttribute('src').split('/').pop()}"></div>${c[0]}</button>`).join("")}</div>
   ${reorderRow()}
   <h3>Popular Near You <span class="see-all" data-a="browse">See all</span></h3><div class="hscroll">${rs.slice(0, 10).map(pcard).join("")}</div>
   <h3 id="all">${rs.length} restaurant${rs.length === 1 ? "" : "s"} to explore</h3>${rs.map(rcard).join("") || `<div class="card mu">No restaurants found. Try another search.</div>`}`;
@@ -89,7 +89,15 @@ function draw() {
     `<div class="bnav"><button class="bn ${tab === "food" ? "on" : ""}" data-a="tab" data-t="food"><b>🍽️</b>Food</button><button class="bn ${tab === "orders" ? "on" : ""}" data-a="tab" data-t="orders"><b>🧾</b>Orders${openN ? ` (${openN})` : ""}</button><button class="bn ${tab === "acct" ? "on" : ""}" data-a="tab" data-t="acct"><b>👤</b>${user ? "Account" : "Login"}</button></div>`;
   feed();
 }
-function feed() { const f = document.getElementById("feed"); if (f) f.innerHTML = tab === "food" ? feedFood() : tab === "orders" ? feedOrders() : feedAcct(); }
+let catX = 0;
+function feed() {
+  const f = document.getElementById("feed"); if (!f) return;
+  f.innerHTML = tab === "food" ? feedFood() : tab === "orders" ? feedOrders() : feedAcct();
+  const c = f.querySelector(".category-scroll"); if (c) c.scrollLeft = catX;
+}
+// banner change: redraw only the banner, not the categories below it
+function showBanner() { const w = app.querySelector(".banner-wrap"); if (w) w.outerHTML = bannerHTML(); else feed(); }
+app.addEventListener("scroll", e => { if (e.target.classList?.contains("category-scroll")) catX = e.target.scrollLeft; }, true);
 app.addEventListener("click", e => {
   const t = e.target.closest("[data-a]"); if (!t) return;
   const a = t.dataset.a;
@@ -99,7 +107,7 @@ app.addEventListener("click", e => {
   else if (a === "browse") { const x = document.getElementById("all"); if (x) x.scrollIntoView({ behavior: "smooth" }); }
   else if (a === "clear-cat") { kw = ""; draw(); }
   else if (a === "theme") { const dark = document.documentElement.getAttribute("data-theme") === "dark"; window.ApnaTheme?.set(dark ? "light" : "dark"); }
-  else if (a === "banner-prev" || a === "banner-next" || a === "banner-go") { const n = banners.filter(b => b.active !== false).length; if (n) { bannerIndex = a === "banner-prev" ? (bannerIndex - 1 + n) % n : a === "banner-next" ? (bannerIndex + 1) % n : (+t.dataset.i || 0); feed(); resetBannerTimer(); } }
+  else if (a === "banner-prev" || a === "banner-next" || a === "banner-go") { const n = banners.filter(b => b.active !== false).length; if (n) { bannerIndex = a === "banner-prev" ? (bannerIndex - 1 + n) % n : a === "banner-next" ? (bannerIndex + 1) % n : (+t.dataset.i || 0); showBanner(); resetBannerTimer(); } }
   else if (a === "banner") { const b = banners.find(x => x.id === t.dataset.bid); if (b) { if (b.restaurantId) location.href = `index.html?r=${encodeURIComponent(b.restaurantId)}&m=delivery`; else if (b.category) { kw = b.category; draw(); } else if (b.targetUrl) location.href = b.targetUrl; } }
   else if (a === "clr") { try { localStorage.removeItem("cart-" + t.dataset.r); } catch (er) {} draw(); }
   else if (a === "g") signInWithPopup(auth, new GoogleAuthProvider()).catch(er => { loginMsg = "Login failed (" + (er.code || "error") + ")."; draw(); });
@@ -118,7 +126,7 @@ app.addEventListener("touchstart", e => { if (e.target.closest("#adBanner")) ban
 app.addEventListener("touchend", e => {
   if (!e.target.closest("#adBanner")) return;
   const dx = e.changedTouches[0].clientX - bannerTouchX, n = banners.filter(b => b.active !== false).length;
-  if (n > 1 && Math.abs(dx) > 35) { bannerIndex = dx < 0 ? (bannerIndex + 1) % n : (bannerIndex - 1 + n) % n; feed(); resetBannerTimer(); }
+  if (n > 1 && Math.abs(dx) > 35) { bannerIndex = dx < 0 ? (bannerIndex + 1) % n : (bannerIndex - 1 + n) % n; showBanner(); resetBannerTimer(); }
 }, { passive: true });
 app.addEventListener("input", e => { if (e.target.id === "q") { q = e.target.value; feed(); } });
 const searchHints = ["Search biryani...", "Search shawarma...", "Search pizza...", "Search dosa...", "Search burgers...", "Search restaurants..."];
@@ -129,7 +137,7 @@ function resetSearchHintTimer() {
 }
 function resetBannerTimer() {
   if (bannerTimer) clearInterval(bannerTimer);
-  bannerTimer = setInterval(() => { if (tab === "food" && banners.filter(b => b.active !== false).length > 1) { bannerIndex = (bannerIndex + 1) % banners.filter(b => b.active !== false).length; feed(); } }, 4500);
+  bannerTimer = setInterval(() => { if (tab === "food" && banners.filter(b => b.active !== false).length > 1) { bannerIndex = (bannerIndex + 1) % banners.filter(b => b.active !== false).length; showBanner(); } }, 4500);
 }
 // Live restaurant and banner subscriptions: admin changes appear without a customer refresh.
 onSnapshot(collection(db, "restaurants"), s => {

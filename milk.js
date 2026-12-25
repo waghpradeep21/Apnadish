@@ -6,9 +6,11 @@ const app=document.getElementById('app');
 let user=null, authReady=false, loginStep=0, loginPhone='', loginMsg='', kind='one', qty='1', slot='Morning', busy=false;
 const price=()=>qty==='1'?90:45;
 const rupee=n=>'₹'+Number(n).toLocaleString('en-IN');
-const tomorrow=()=>{const d=new Date();d.setDate(d.getDate()+1);return d.toISOString().slice(0,10)};
+// earliest delivery date in local (India) time: tomorrow, or day after tomorrow once it is 9 PM
+const tomorrow=()=>{const d=new Date();d.setDate(d.getDate()+(d.getHours()>=21?2:1));return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const dateLabel=()=>new Date(tomorrow()+'T12:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
 function render(){
+ const typed={};['milk-name','milk-phone','milk-address'].forEach(id=>{const e=document.getElementById(id);if(e)typed[id]=e.value});
  const base=price(), days=kind==='weekly'?7:kind==='monthly'?30:1, free=kind==='monthly'?2:0, total=base*(days-free)+(kind==='one'?10:0);
  app.innerHTML=`<div class="shead"><a href="delivery.html" style="text-decoration:none;color:inherit">‹ Back to ApnaDish</a><div class="brand" style="margin-top:12px"><div class="hmark"><img src="logo-mark.png" alt="ApnaDish"></div><div><b>ApnaDish Milk</b><div class="loc">Fresh milk delivered to your home</div></div></div></div>
  <main style="max-width:620px;margin:14px auto;padding:0 14px 30px">
@@ -27,6 +29,7 @@ function render(){
  <div class="milk-total"><div><span class="mu">${kind==='one'?'Milk + delivery':'Subscription total'}</span><b>${rupee(total)}</b></div><small>${days} days · ${days-free} paid milk days${free?` · ${free} free milk days`:''}${kind==='one'?' · ₹10 delivery':''}</small></div>
  <button class="big" data-action="order" ${busy?'disabled':''}>${busy?'Please wait…':kind==='one'?'Place milk order':'Start subscription'}</button><p class="mu" style="font-size:12px;margin-bottom:0">Selected delivery date: <b>${dateLabel()}</b>. Book before 9:00 PM on the previous day.</p></section>`}
  <p class="mu" style="text-align:center;font-size:12px">ApnaDish Milk Service</p></main>`;
+ for(const id in typed){const e=document.getElementById(id);if(e)e.value=typed[id]}
 }
 function loginHTML(){return phoneLogin({step:loginStep,phone:loginPhone,msg:loginMsg},'<div class="mu">Login to order milk or start a subscription.</div>')}
 app.addEventListener('click',async e=>{const b=e.target.closest('button[data-plan],button[data-qty],button[data-slot],button[data-action],button[data-a]');if(!b)return;
@@ -39,8 +42,7 @@ app.addEventListener('click',async e=>{const b=e.target.closest('button[data-pla
 });
 async function place(){if(!user){return render()}const name=document.getElementById('milk-name')?.value.trim(),phone=document.getElementById('milk-phone')?.value.replace(/\D/g,'').slice(-10),address=document.getElementById('milk-address')?.value.trim(),date=document.getElementById('milk-date')?.value;
  if(!name||phone.length!==10||!address||!date){alert('Please enter name, valid mobile number, delivery address and date.');return}
- const chosen=new Date(date+'T12:00:00'),min=new Date(tomorrow()+'T00:00:00');if(chosen<min){alert('Please choose tomorrow or a later date.');return}
- const now=new Date();if(date===tomorrow()&&now.getHours()>=21){alert('Tomorrow delivery orders close at 9:00 PM. Please choose another date.');return}
+ const chosen=new Date(date+'T12:00:00'),min=new Date(tomorrow()+'T00:00:00');if(chosen<min){alert('Orders for that date are closed (9:00 PM cutoff). Please refresh and try again.');return}
  const days=kind==='weekly'?7:kind==='monthly'?30:1,free=kind==='monthly'?2:0,unit=price(),total=unit*(days-free)+(kind==='one'?10:0),payload={uid:user.uid,customerName:name,phone,address,quantityMl:qty==='1'?1000:500,unitPrice:unit,plan:kind,days,freeMilkDays:free,freeMilkDates:kind==='monthly'?[15,30]:[],deliverySlot:slot,startDate:date,total,deliveryFee:kind==='one'?10:0,status:'pending',createdAt:serverTimestamp()};
  busy=true;render();try{await addDoc(collection(db,kind==='one'?'milkOrders':'milkSubscriptions'),payload);alert(kind==='one'?'Milk order placed successfully!':'Monthly/weekly subscription request submitted!');location.href='delivery.html'}catch(e){alert('Could not place request: '+(e.code||e.message));busy=false;render()}}
 onAuthStateChanged(auth,u=>{user=isCustomer(u)?u:null;authReady=true;render()});render();

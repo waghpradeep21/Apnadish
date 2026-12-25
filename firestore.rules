@@ -91,7 +91,7 @@ service cloud.firestore {
                     && request.resource.data.status == 'pending'
                     && request.resource.data.plan == 'one'
                     && request.resource.data.quantityMl in [500, 1000]
-                    && request.resource.data.unitPrice in [45, 90]
+                    && request.resource.data.unitPrice == (request.resource.data.quantityMl == 1000 ? 90 : 45)
                     && request.resource.data.deliveryFee == 10
                     && request.resource.data.total == request.resource.data.unitPrice + 10
                     && request.resource.data.days == 1
@@ -106,13 +106,13 @@ service cloud.firestore {
                     && request.resource.data.status == 'pending'
                     && request.resource.data.plan in ['weekly','monthly']
                     && request.resource.data.quantityMl in [500, 1000]
-                    && request.resource.data.unitPrice in [45, 90]
+                    && request.resource.data.unitPrice == (request.resource.data.quantityMl == 1000 ? 90 : 45)
                     && request.resource.data.deliveryFee == 0
                     && request.resource.data.days == (request.resource.data.plan == 'monthly' ? 30 : 7)
                     && request.resource.data.freeMilkDays == (request.resource.data.plan == 'monthly' ? 2 : 0)
                     && request.resource.data.total == request.resource.data.unitPrice * (request.resource.data.days - request.resource.data.freeMilkDays);
       allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
-      allow update, delete: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow update, delete: if isAdmin();
     }
     match /tracking/{oid} {
       allow read: if request.auth != null

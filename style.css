@@ -195,8 +195,11 @@ body.home h3{display:flex;align-items:center;justify-content:space-between;margi
 /* Real food photography for category tiles and restaurant identity marks */
 .category-scroll .cat{width:78px;flex:0 0 78px;display:flex;flex-direction:column;align-items:center;gap:6px;font-weight:700;font-size:11px;color:var(--tx)}
 .category-scroll .cimg{width:70px;height:70px;border-radius:17px;overflow:hidden;padding:0;background:var(--card);box-shadow:0 3px 10px rgba(0,0,0,.12)}
-.category-scroll .cimg img{display:block;width:100%;height:100%;object-fit:cover;}
+.category-scroll .cimg img{display:block;width:100%;height:100%;object-fit:cover;transform:scale(1.05)}
 .pimg,.rimg{position:relative;overflow:hidden}
 .restaurant-logo{position:absolute;left:10px;top:10px;width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #fff;background:#fff;box-shadow:0 2px 9px rgba(0,0,0,.25);z-index:2}
 .logo-fallback{display:grid;place-items:center;color:#173d2d;font-size:20px;font-weight:900;text-transform:uppercase}
 .rimg .restaurant-logo{left:12px;top:12px;width:48px;height:48px}
+
+/* keep banner text clear of the side arrows */
+.banner-wrap .ad-banner{padding-left:46px;padding-right:44px}
