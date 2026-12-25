@@ -7,7 +7,7 @@ import { collection, getDocs, query, where, onSnapshot } from "https://www.gstat
 const app = document.getElementById("app");
 const LS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const SV = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-let list = [], banners = [], mine = [], user = null, unsub = null, bannerUnsub = null, tab = "food", q = "", kw = "", loginMsg = "", loginStep = 0, loginPhone = "", ready = false, bannerIndex = 0, bannerTimer = null;
+let list = [], banners = [], mine = [], user = null, unsub = null, bannerUnsub = null, tab = "food", q = "", kw = "", loginMsg = "", loginStep = 0, loginPhone = "", ready = false, ordersErr = "", bannerIndex = 0, bannerTimer = null;
 document.body.classList.add("home");
 splash("Welcome to ApnaDish", "", "home");
 
@@ -49,9 +49,17 @@ function bannerHTML() {
   return `<div class="banner-wrap"><div class="ad-banner" id="adBanner" data-a="banner" data-bid="${esc(active[bannerIndex].id)}" style="${active[bannerIndex].imageUrl ? `background-image:linear-gradient(90deg,rgba(8,35,24,.82),rgba(8,35,24,.12)),url('${esc(active[bannerIndex].imageUrl)}')` : `background:${grad(active[bannerIndex].title || 'ApnaDish')}`}" role="button" tabindex="0"><div class="ad-copy"><small>${esc(active[bannerIndex].tag || 'HOT DEAL')}</small><h2>${esc(active[bannerIndex].title || 'Special offer')}</h2><p>${esc(active[bannerIndex].subtitle || '')}</p><span class="ad-cta">${esc(active[bannerIndex].buttonText || 'ORDER NOW')} →</span></div></div><button class="ad-arrow prev" data-a="banner-prev" aria-label="Previous banner">‹</button><button class="ad-arrow next" data-a="banner-next" aria-label="Next banner">›</button><div class="ad-dots">${active.map((b,i)=>`<button class="ad-dot ${i===bannerIndex?'on':''}" data-a="banner-go" data-i="${i}" aria-label="Banner ${i+1}"></button>`).join('')}</div></div>`;
 }
 const restaurantMark = r => r.logoUrl ? `<img class="restaurant-logo" src="${esc(r.logoUrl)}" alt="${esc(r.name)} logo" loading="lazy" onerror="this.style.display='none'">` : `<span class="restaurant-logo logo-fallback">${esc((r.name || "R").trim().slice(0,1).toUpperCase())}</span>`;
-const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : `<span class="em">${remo(r)}</span>`}${restaurantMark(r)}<div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
+// moving food photos on restaurant cards, picked from what the menu sells
+function slides(r) {
+  const names = (r.menu || []).map(m => String(m.n || "").toLowerCase());
+  const imgs = CATS.filter(c => c[2].length && names.some(n => c[2].some(k => k === "tea" ? /\btea\b/.test(n) : n.includes(k)))).map(c => c[1]).slice(0, 4);
+  if (!imgs.length) return "";
+  const n = imgs.length;
+  return `<div class="fslide" style="background-image:url('${imgs[0]}')">${n > 1 ? imgs.map((u, i) => `<i style="background-image:url('${u}');animation:fs${n} ${n * 3}s ${i * 3}s infinite"></i>`).join("") : `<i class="one" style="background-image:url('${imgs[0]}')"></i>`}</div>`;
+}
+const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : slides(r) || `<span class="em">${remo(r)}</span>`}<div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
   <b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins</div><div class="mu dl">${esc((r.menu || []).slice(0, 2).map(m => m.n).join(", "))}</div></a>`;
-const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : `<span style="font-size:36px">${remo(r)}</span>`}${restaurantMark(r)}</div>
+const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : slides(r) || `<span style="font-size:36px">${remo(r)}</span>`}</div>
   <div class="rb"><b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
   <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div>${(r.offers || []).slice(0, 2).map(x => `<div class="of">🎉 ${esc(x)}</div>`).join("")}</div></a>`;
 function feedFood() {
@@ -65,6 +73,7 @@ function feedFood() {
 function loginCard(t) { return phoneLogin({ step: loginStep, phone: loginPhone, msg: loginMsg }, `<div class="mu" style="margin-top:4px">${t}</div>`); }
 function feedOrders() {
   if (!user) return loginCard("Login to see your orders");
+  if (ordersErr) return `<div class="card err">Could not load your orders (${esc(ordersErr)}).</div>`;
   return mine.length ? mine.slice(0, 20).map(o => `<a class="card oc s-${sOf(o)}" href="index.html?o=${o.id}" style="display:block;text-decoration:none;color:inherit">
     <div class="row"><b>${esc(o.rname)}</b><span class="pill p-${sOf(o)}">${stepName(o)}</span></div>
     <div class="mu" style="margin:4px 0">${o.items.map(x => `${x.q}× ${esc(x.n)}`).join(", ")}</div>
@@ -154,8 +163,9 @@ onAuthStateChanged(auth, u => {
   user = isCustomer(u) ? u : null; mine = []; if (user) { loginStep = 0; loginMsg = ""; }
   if (user) unsub = onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), s => {
     mine = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 9e12) - (a.createdAt?.seconds || 9e12));
+    ordersErr = "";
     if (ready) draw();
-  }, () => {});
+  }, e => { ordersErr = e.code || e.message; if (ready) draw(); });
   if (ready) draw();
 });
 

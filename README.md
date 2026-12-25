@@ -12,7 +12,7 @@ Setup
 4. Admin login at admin.html with the admin email + password. Create restaurants there (username + temporary password).
 5. Restaurant logs in with username + password and must change the password first.
 
-Billing: fee = 10% of completed sales if monthly sales > Rs 10,000, otherwise the restaurant's flat monthly plan (default Rs 499). Collect it yourself (UPI).
+Billing: commission = 15% of completed item sales (default). Change it in admin > Platform settings, or per restaurant in Edit details. Collect it yourself (UPI).
 
 
 ## Customer home banner image upload

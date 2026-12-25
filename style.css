@@ -203,3 +203,13 @@ body.home h3{display:flex;align-items:center;justify-content:space-between;margi
 
 /* keep banner text clear of the side arrows */
 .banner-wrap .ad-banner{padding-left:46px;padding-right:44px}
+
+/* moving food photos on restaurant cards */
+.fslide{position:absolute;inset:0;background-size:cover;background-position:center}
+.fslide i{position:absolute;inset:0;background-size:cover;background-position:center;opacity:0}
+.fslide i.one{opacity:1;animation:fzoom 6s ease-in-out infinite alternate}
+.pimg .pof{z-index:1}
+@keyframes fzoom{to{transform:scale(1.12)}}
+@keyframes fs2{0%{opacity:0;transform:scale(1)}8%,50%{opacity:1}58%,100%{opacity:0;transform:scale(1.12)}}
+@keyframes fs3{0%{opacity:0;transform:scale(1)}6%,33%{opacity:1}39%,100%{opacity:0;transform:scale(1.12)}}
+@keyframes fs4{0%{opacity:0;transform:scale(1)}5%,25%{opacity:1}30%,100%{opacity:0;transform:scale(1.12)}}

@@ -23,6 +23,15 @@ service cloud.firestore {
     function isOwner(rid) {
       return request.auth != null && rest(rid).ownerUid == request.auth.uid;
     }
+    function plat() {
+      return get(/databases/$(database)/documents/settings/platform).data;
+    }
+    function milkAreaOk(data) {
+      return !exists(/databases/$(database)/documents/settings/platform)
+        || plat().get('milkKm', 0) == 0
+        || (data.get('loc', null) != null
+            && math.pow((data.loc.lng - plat().milkLng) * plat().milkCos * 111.32, 2) + math.pow((data.loc.lat - plat().milkLat) * 110.57, 2) <= math.pow(plat().milkKm * 1.05, 2));
+    }
     match /settings/{s} {
       allow read: if true;
       allow write: if isAdmin();
@@ -35,6 +44,10 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['menu','open','blocked','mustChange']));
     }
+    match /restaurantPrivate/{r} {
+      allow read: if isAdmin() || isOwner(r);
+      allow write: if isAdmin();
+    }
     match /banners/{bannerId} {
       allow read: if true;
       allow create, update, delete: if isAdmin();
@@ -45,6 +58,13 @@ service cloud.firestore {
                     && request.resource.data.uid == request.auth.uid
                     && request.resource.data.status == 'pending'
                     && request.resource.data.get('paid', false) == false
+                    && !request.resource.data.keys().hasAny(['otpTry','otpCount','boy','boyUid','cancelBy'])
+                    && request.resource.data.mode in ['delivery','dinein']
+                    && (request.resource.data.mode != 'delivery' || request.resource.data.get('loc', null) != null)
+                    && request.resource.data.sub > 0
+                    && request.resource.data.fee >= 0
+                    && request.resource.data.pf >= 0
+                    && request.resource.data.total == request.resource.data.sub + request.resource.data.fee + request.resource.data.pf
                     && request.resource.data.items.size() > 0
                     && request.resource.data.items.size() <= 30
                     && rest(request.resource.data.rid).get('active', true) != false
@@ -56,26 +76,39 @@ service cloud.firestore {
                        || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid)
                        || isOwner(resource.data.rid);
       allow update: if (isOwner(resource.data.rid)
-                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid','boyAck','etaAt','etaMin','paid']))
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid','boyAck','etaAt','etaMin','paid','cancelReason','cancelBy'])
+                        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
+                            || (resource.data.status in ['pending','confirmed','preparing','out_for_delivery']
+                                && request.resource.data.status in ['confirmed','preparing','out_for_delivery','delivered','served','cancelled']
+                                && (request.resource.data.status != 'cancelled' || resource.data.status in ['pending','confirmed','preparing']))))
                     || (request.auth != null
                         && resource.data.get('boyUid', '') == request.auth.uid
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-                        && request.resource.data.status == 'out_for_delivery')
+                        && request.resource.data.status == 'out_for_delivery'
+                        && resource.data.status in ['confirmed','preparing'])
                     || (request.auth != null
                         && resource.data.get('boyUid', '') == request.auth.uid
-                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','otpTry'])
+                        && resource.data.status == 'out_for_delivery'
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['otpTry','otpCount'])
+                        && request.resource.data.otpCount == resource.data.get('otpCount', 0) + 1
+                        && request.resource.data.otpCount <= 5)
+                    || (request.auth != null
+                        && resource.data.get('boyUid', '') == request.auth.uid
+                        && resource.data.status == 'out_for_delivery'
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
                         && request.resource.data.status == 'delivered'
-                        && request.resource.data.otpTry == codeOf(o))
+                        && resource.data.get('otpTry', '') == codeOf(o))
                     || (request.auth != null
                         && resource.data.get('boyUid', '') == request.auth.uid
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boyAck'])
                         && request.resource.data.boyAck == true)
                     || (request.auth != null
                         && resource.data.uid == request.auth.uid
-                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelReason','cancelBy'])
                         && request.resource.data.status == 'cancelled'
+                        && request.resource.data.get('cancelBy', 'customer') == 'customer'
                         && resource.data.status in ['pending','confirmed',0,1]);
-      allow delete: if isAdmin() || (isOwner(resource.data.rid) && resource.data.status in ['cancelled',-1]);
+      allow delete: if isAdmin();
     }
     match /orderCodes/{oid} {
       allow create: if request.auth != null
@@ -95,7 +128,8 @@ service cloud.firestore {
                     && request.resource.data.deliveryFee == 10
                     && request.resource.data.total == request.resource.data.unitPrice + 10
                     && request.resource.data.days == 1
-                    && request.resource.data.freeMilkDays == 0;
+                    && request.resource.data.freeMilkDays == 0
+                    && milkAreaOk(request.resource.data);
       allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
       allow update, delete: if isAdmin();
     }
@@ -110,7 +144,8 @@ service cloud.firestore {
                     && request.resource.data.deliveryFee == 0
                     && request.resource.data.days == (request.resource.data.plan == 'monthly' ? 30 : 7)
                     && request.resource.data.freeMilkDays == (request.resource.data.plan == 'monthly' ? 2 : 0)
-                    && request.resource.data.total == request.resource.data.unitPrice * (request.resource.data.days - request.resource.data.freeMilkDays);
+                    && request.resource.data.total == request.resource.data.unitPrice * (request.resource.data.days - request.resource.data.freeMilkDays)
+                    && milkAreaOk(request.resource.data);
       allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
       allow update, delete: if isAdmin();
     }

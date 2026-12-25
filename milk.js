@@ -1,9 +1,11 @@
 import { db, auth, esc, isCustomer } from "./firebase.js";
 import { loginHTML as phoneLogin, sendOtp, verifyOtp, errText } from "./phoneauth.js";
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, addDoc, serverTimestamp, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 const app=document.getElementById('app');
-let user=null, authReady=false, loginStep=0, loginPhone='', loginMsg='', kind='one', qty='1', slot='Morning', busy=false;
+let user=null, authReady=false, loginStep=0, loginPhone='', loginMsg='', kind='one', qty='1', slot='Morning', busy=false, loc=null, locMsg='', area={};
+getDoc(doc(db,'settings','platform')).then(s=>{if(s.exists())area=s.data()}).catch(()=>{});
+const far=()=>{if(!(area.milkKm>0)||!loc)return 0;const x=(loc.lng-area.milkLng)*area.milkCos*111.32,y=(loc.lat-area.milkLat)*110.57,d=Math.hypot(x,y);return d>area.milkKm?d:0};
 const price=()=>qty==='1'?90:45;
 const rupee=n=>'₹'+Number(n).toLocaleString('en-IN');
 // earliest delivery date in local (India) time: tomorrow, or day after tomorrow once it is 9 PM
@@ -26,6 +28,7 @@ function render(){
  <label class="mu">Customer name</label><input id="milk-name" placeholder="Your name" value="${esc(user.displayName||'')}" style="width:100%;margin:6px 0 12px">
  <label class="mu">Mobile number</label><input id="milk-phone" type="tel" maxlength="10" placeholder="10-digit mobile number" value="${esc((user.phoneNumber||'').replace(/\D/g,'').slice(-10))}" style="width:100%;margin:6px 0 12px">
  <label class="mu">Delivery address</label><textarea id="milk-address" rows="3" placeholder="House no., street, area, landmark" style="width:100%;margin:6px 0 12px"></textarea>
+ <button data-action="loc" style="width:100%;margin-bottom:6px">${loc?'📍 Location saved ✓ (tap to update)':'📍 Select my location (required)'}</button><div class="mu" style="margin-bottom:8px">${esc(locMsg)}</div>
  <div class="milk-total"><div><span class="mu">${kind==='one'?'Milk + delivery':'Subscription total'}</span><b>${rupee(total)}</b></div><small>${days} days · ${days-free} paid milk days${free?` · ${free} free milk days`:''}${kind==='one'?' · ₹10 delivery':''}</small></div>
  <button class="big" data-action="order" ${busy?'disabled':''}>${busy?'Please wait…':kind==='one'?'Place milk order':'Start subscription'}</button><p class="mu" style="font-size:12px;margin-bottom:0">Selected delivery date: <b>${dateLabel()}</b>. Book before 9:00 PM on the previous day.</p></section>`}
  <p class="mu" style="text-align:center;font-size:12px">ApnaDish Milk Service</p></main>`;
@@ -35,6 +38,7 @@ function loginHTML(){return phoneLogin({step:loginStep,phone:loginPhone,msg:logi
 app.addEventListener('click',async e=>{const b=e.target.closest('button[data-plan],button[data-qty],button[data-slot],button[data-action],button[data-a]');if(!b)return;
  if(b.dataset.plan){kind=b.dataset.plan;render()} else if(b.dataset.qty){qty=b.dataset.qty;render()} else if(b.dataset.slot){slot=b.dataset.slot;render()}
  else if(b.dataset.action==='order') await place();
+ else if(b.dataset.action==='loc'){if(!navigator.geolocation){locMsg='Location is not available on this phone.';return render()}navigator.geolocation.getCurrentPosition(p=>{loc={lat:p.coords.latitude,lng:p.coords.longitude};const d=far();locMsg=d?`You are ${d.toFixed(1)} km away. We deliver milk only within ${area.milkKm} km.`:'';render()},()=>{locMsg='Please allow location access and try again.';render()},{enableHighAccuracy:true,timeout:15000})}
  else if(b.dataset.a==='g'){try{await signInWithPopup(auth,new GoogleAuthProvider())}catch(x){loginMsg=x.code||'Login failed';render()}}
  else if(b.dataset.a==='sendotp'){const p=(document.getElementById('lp')?.value||'').replace(/\D/g,'').slice(-10);loginPhone=p;if(p.length!==10){loginMsg='Enter a valid 10-digit mobile number';return render()}loginMsg='Sending OTP…';render();const er=await sendOtp(p);loginMsg=er?errText(er):'OTP sent';if(!er)loginStep=1;render()}
  else if(b.dataset.a==='verify'){const ok=await verifyOtp(document.getElementById('otp')?.value||'');if(!ok){loginMsg='Invalid OTP';render()}}
@@ -42,7 +46,9 @@ app.addEventListener('click',async e=>{const b=e.target.closest('button[data-pla
 });
 async function place(){if(!user){return render()}const name=document.getElementById('milk-name')?.value.trim(),phone=document.getElementById('milk-phone')?.value.replace(/\D/g,'').slice(-10),address=document.getElementById('milk-address')?.value.trim(),date=document.getElementById('milk-date')?.value;
  if(!name||phone.length!==10||!address||!date){alert('Please enter name, valid mobile number, delivery address and date.');return}
+ if(!loc){alert('Please tap "Select my location" before ordering.');return}
+ if(far()){alert(`Sorry, we deliver milk only within ${area.milkKm} km.`);return}
  const chosen=new Date(date+'T12:00:00'),min=new Date(tomorrow()+'T00:00:00');if(chosen<min){alert('Orders for that date are closed (9:00 PM cutoff). Please refresh and try again.');return}
- const days=kind==='weekly'?7:kind==='monthly'?30:1,free=kind==='monthly'?2:0,unit=price(),total=unit*(days-free)+(kind==='one'?10:0),payload={uid:user.uid,customerName:name,phone,address,quantityMl:qty==='1'?1000:500,unitPrice:unit,plan:kind,days,freeMilkDays:free,freeMilkDates:kind==='monthly'?[15,30]:[],deliverySlot:slot,startDate:date,total,deliveryFee:kind==='one'?10:0,status:'pending',createdAt:serverTimestamp()};
+ const days=kind==='weekly'?7:kind==='monthly'?30:1,free=kind==='monthly'?2:0,unit=price(),total=unit*(days-free)+(kind==='one'?10:0),payload={uid:user.uid,customerName:name,phone,address,loc,quantityMl:qty==='1'?1000:500,unitPrice:unit,plan:kind,days,freeMilkDays:free,freeMilkDates:kind==='monthly'?[15,30]:[],deliverySlot:slot,startDate:date,total,deliveryFee:kind==='one'?10:0,status:'pending',createdAt:serverTimestamp()};
  busy=true;render();try{await addDoc(collection(db,kind==='one'?'milkOrders':'milkSubscriptions'),payload);alert(kind==='one'?'Milk order placed successfully!':'Monthly/weekly subscription request submitted!');location.href='delivery.html'}catch(e){alert('Could not place request: '+(e.code||e.message));busy=false;render()}}
 onAuthStateChanged(auth,u=>{user=isCustomer(u)?u:null;authReady=true;render()});render();

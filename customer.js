@@ -17,7 +17,7 @@ let PS = { pfBelow: 150, pfPct: 5 };   // platform fee rule (set by admin): home
 const priceOf = m => (mode === "delivery" && m.dp > 0) ? m.dp : m.p;   // home delivery uses the admin delivery price, dine-in uses the restaurant price
 let F = Object.assign({ pay: "UPI" }, LS("form") || {});
 if (T) F.table = T;
-let loginMsg = "", loginStep = 0, loginPhone = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
+let ordersErr = "", loginMsg = "", loginStep = 0, loginPhone = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
 const when = o => o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 
 onAuthStateChanged(auth, u => {
@@ -38,7 +38,7 @@ async function init() {
     if (!s.exists()) { app.textContent = "Restaurant not found."; return; }
     R = s.data();
     try { const ps = await getDoc(doc(db, "settings", "platform")); if (ps.exists()) PS = { ...PS, ...ps.data() }; } catch (e) {}
-    splash("Welcome to", R.name, rid); draw();
+    draw();
   } catch (e) { app.textContent = "Could not load restaurant: " + (e.code || e.message); }
 }
 function watchMine() {
@@ -47,12 +47,13 @@ function watchMine() {
   if (!user) return;
   unMine = onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), s => {
     mine = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 9e12) - (a.createdAt?.seconds || 9e12));
+    ordersErr = "";
     if (!oid && R) { keep(); draw(); }
-  }, () => {});
+  }, e => { ordersErr = e.code || e.message; if (!oid && R) { keep(); draw(); } });
 }
 // Loyalty: every Nth visit is free. Visits = completed orders (dine-in + delivery together). Claiming starts a new track.
 function loy() {
-  if (!R || !R.loyalty || !R.loyalty.every || R.loyalty.every < 2) return null;
+  if (!user || !R || !R.loyalty || !R.loyalty.every || R.loyalty.every < 2) return null;
   const N = R.loyalty.every;
   const os = mine.filter(o => o.rid === rid && sOf(o) !== "cancelled").sort((a, b) => (a.createdAt?.seconds || 9e12) - (b.createdAt?.seconds || 9e12));
   let cnt = 0, total = 0, claimed = false;
@@ -137,29 +138,24 @@ function sheetHTML(c, L) {
     <span class="stp" style="min-width:80px"><button data-d="-1" data-i="${i}">−</button><span>${cart[i]}</span><button data-d="1" data-i="${i}">+</button></span><b>₹${priceOf(m) * cart[i]}</b></div>`).join("")}</div>
   ${T ? "" : `<div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-a="mode" data-m="dinein">🍽️ Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-a="mode" data-m="delivery">🛵 Home delivery</button></div>`}
   <div class="card">${mode === "delivery"
-    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Use my current location"}</button><div class="mu" style="margin-bottom:8px">${geoMsg()}</div>`
+    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Select my location (required)"}</button><div class="mu" style="margin-bottom:8px">${geoMsg()}</div>`
     : `${T ? `<div class="row" style="margin-bottom:8px"><b>🍽️ Table ${esc(T)}</b><span class="mu">set from the QR code</span></div>` : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}<input id="phone" type="tel" placeholder="Your mobile number" value="${esc(F.phone)}">`}
     <label>Payment</label><select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
   ${L && L.avail ? `<div class="card"><label style="font-size:14px;color:var(--tx)"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto;margin:0 8px 0 0"> 🎁 Claim free reward: ${esc(L.reward)}</label></div>` : ""}
   <div class="card bill"><div><span>Item total</span><span>₹${c.sub}</span></div>${mode === "delivery" ? `<div><span>Delivery fee</span><span>${c.fee ? "₹" + c.fee : "Free"}</span></div>` : ""}${c.pf ? `<div><span>Platform fee</span><span>₹${c.pf}</span></div>` : ""}<div class="t"><span>To pay</span><span>₹${c.total}</span></div>${hint ? `<div class="mu" style="display:block">${hint}</div>` : ""}</div>
   <div class="err" id="err"></div>
-  <button class="big" data-a="place">Place order · ₹${c.total}</button></div>`;
+  ${user ? `<button class="big" data-a="place">Place order · ₹${c.total}</button>` : loginHTML()}</div>`;
 }
 function draw() {
   if (!R) return;
-  if (!authReady) { app.innerHTML = `<div class="hero"><h1>${esc(R.name)}</h1><div class="hd">Loading…</div></div>`; return; }
   if (R.active === false) { app.innerHTML = `<div class="hero"><h1>${esc(R.name)}</h1></div><div class="card">This restaurant is not taking orders right now.</div>`; return; }
-  if (!user) {
-    app.innerHTML = `<div class="hero"><div class="hmark" style="margin-bottom:8px"><img src="logo-mark.png" alt="ApnaDish"></div><div class="hs">Welcome to</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>` + loginHTML();
-    return;
-  }
   const c = calc(), L = loy(), my = mine.filter(o => o.rid === rid), openN = my.filter(isOpen).length;
   if (cartOpen && !c.q) cartOpen = false;
   document.body.style.overflow = cartOpen ? "hidden" : "";
-  const first = (user.displayName || "").split(" ")[0] || (user.phoneNumber ? "+91 " + user.phoneNumber.slice(-10) : "Account");
-  app.innerHTML = `<div class="hero"><div class="row">${P.get("m") === "delivery" ? `<a class="ghost" style="text-decoration:none;display:inline-grid;place-items:center;padding:0 12px;border-radius:10px" href="delivery.html">‹ Restaurants</a>` : `<span class="hs">Welcome to</span>`}<button class="ghost" data-a="lo">${esc(first)} · Logout</button></div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}<div class="hd">⏱ ${(R.prep || 20) + (R.dtime || 15)}-${(R.prep || 20) + (R.dtime || 15) + 10} mins${R.fee === 0 ? " · Free delivery" : R.free ? " · Free delivery above ₹" + R.free : ""}</div>${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
+  const first = user ? (user.displayName || "").split(" ")[0] || (user.phoneNumber ? "+91 " + user.phoneNumber.slice(-10) : "Account") : "";
+  app.innerHTML = `<div class="hero"><div class="row">${P.get("m") === "delivery" ? `<a class="ghost" style="text-decoration:none;display:inline-grid;place-items:center;padding:0 12px;border-radius:10px" href="delivery.html">‹ Restaurants</a>` : `<span class="hs">Welcome to</span>`}${user ? `<button class="ghost" data-a="lo">${esc(first)} · Logout</button>` : `<button class="ghost" data-a="g">Login</button>`}</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}<div class="hd">⏱ ${(R.prep || 20) + (R.dtime || 15)}-${(R.prep || 20) + (R.dtime || 15) + 10} mins${R.fee === 0 ? " · Free delivery" : R.free ? " · Free delivery above ₹" + R.free : ""}</div>${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
   <div class="tabs"><button class="${view === "menu" ? "on" : ""}" data-a="view" data-v="menu">Menu</button><button class="${view === "orders" ? "on" : ""}" data-a="view" data-v="orders">My orders${openN ? ` (${openN})` : ""}</button></div>
-  ${view === "menu" ? menuHTML(L) : ordersHTML(L, my)}
+  ${view === "menu" ? (!user && loginMsg ? `<div class="err">${esc(loginMsg)}</div>` : "") + menuHTML(L) : !user ? loginHTML() : (ordersErr ? `<div class="card err">Could not load your orders (${esc(ordersErr)}).</div>` : ordersHTML(L, my))}
   ${c.q && view === "menu" ? `<div class="cartbar" data-a="opencart"><span><b>${c.q} item${c.q > 1 ? "s" : ""}</b> · ₹${c.sub}</span><b>View cart ›</b></div>` : ""}
   ${cartOpen ? sheetHTML(c, L) : ""}`;
 }
@@ -182,7 +178,10 @@ app.addEventListener("click", e => {
   else if (a === "mode") { keep(); mode = t.dataset.m; draw(); }
   else if (a === "loc") { keep(); F.locErr = false; navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { F.lat = p.coords.latitude; F.lng = p.coords.longitude; F.latT = Date.now(); draw(); }, () => { F.locErr = true; draw(); }, { enableHighAccuracy: true, timeout: 15000 }) : (F.locErr = true, draw()); }
   else if (a === "place") place();
-  else if (a === "cx") { if (confirm("Cancel this order?")) updateDoc(doc(db, "orders", oid), { status: "cancelled" }); }
+  else if (a === "cx") {
+    const why = prompt("Why are you cancelling? (optional)");
+    if (why !== null) updateDoc(doc(db, "orders", oid), { status: "cancelled", cancelReason: why.trim().slice(0, 150), cancelBy: "customer" }).catch(e => alert("Could not cancel (" + (e.code || e.message) + ")."));
+  }
 });
 app.addEventListener("input", e => { if (e.target.id === "q") { q = e.target.value; const d = $("dishes"); if (d) d.innerHTML = dishesHTML(); } });
 
@@ -197,7 +196,8 @@ async function place() {
   if (mode === "dinein" && !(F.table || "").trim()) { err.textContent = "Please enter your table number."; return; }
   if (mode === "dinein" && (F.phone || "").replace(/\D/g, "").length < 10) { err.textContent = "Please enter your 10-digit mobile number."; return; }
   if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
-  let orderLoc = mode === "delivery" && F.lat ? { lat: F.lat, lng: F.lng } : null;
+  if (mode === "delivery" && !F.lat) { err.textContent = "Please tap 📍 Select my location before ordering."; return; }
+  let orderLoc = mode === "delivery" ? { lat: F.lat, lng: F.lng } : null;
   const need = R.lat != null ? (mode === "delivery" ? (R.radius || 0) : (R.dineKm || 0)) : 0;
   if (need > 0) {
     err.textContent = "Checking your location…";
@@ -220,7 +220,7 @@ async function place() {
     await bt.commit(); const d = ref;
     cart = {}; SV("cart-" + rid, {}); redeem = false; F.lat = F.lng = undefined; document.body.style.overflow = "";
     location.href = "?o=" + d.id;
-  } catch (e) { err.textContent = "Could not send order. Try again."; btn.disabled = false; btn.textContent = "Place order"; }
+  } catch (e) { console.error(e); err.textContent = `Could not send order (${e.code || e.message}).`; btn.disabled = false; btn.textContent = "Place order"; }
 }
 function track() {
   if (unTrack) { unTrack(); unTrack = null; }
@@ -239,7 +239,7 @@ function track() {
     ${payHTML(o)}
     ${o.redeem ? `<div class="banner">🎁 Free reward applied: ${esc(o.reward)}</div>` : ""}
     ${otp ? `<div class="card" style="text-align:center"><div class="mu">Delivery OTP</div><div style="font-size:36px;font-weight:900;letter-spacing:10px;margin:4px 0">${esc(otp)}</div><div class="mu">Tell this OTP to the delivery partner only when you receive your order.</div></div>` : ""}
-    ${sOf(o) === "cancelled" ? `<div class="card err">❌ This order was cancelled.</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= si ? "done" : ""}"><span class="dot">${i <= si ? "✓" : ""}</span><span style="font-weight:${i === si ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
+    ${sOf(o) === "cancelled" ? `<div class="card err">❌ This order was cancelled.${o.cancelReason ? " Reason: " + esc(o.cancelReason) : ""}${o.paid ? ` Contact the restaurant for your ₹${o.total} refund.` : ""}</div>` : `<div class="card">${steps.map((t, i) => `<div class="step ${i <= si ? "done" : ""}"><span class="dot">${i <= si ? "✓" : ""}</span><span style="font-weight:${i === si ? 700 : 400}">${t}</span></div>`).join("")}</div>`}
     ${sOf(o) === "out_for_delivery" && o.mode === "delivery" ? `<div class="card"><b><span class="pulse"></span>Live tracking</b><div id="map" style="height:260px;border-radius:12px;margin-top:8px"></div><div class="mu" id="gt">Waiting for the delivery partner location…</div></div>` : ""}
     ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery partner)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
     <div class="card mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
