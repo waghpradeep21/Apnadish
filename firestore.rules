@@ -32,6 +32,56 @@ service cloud.firestore {
         || (data.get('loc', null) != null
             && math.pow((data.loc.lng - plat().milkLng) * plat().milkCos * 111.32, 2) + math.pow((data.loc.lat - plat().milkLat) * 110.57, 2) <= math.pow(plat().milkKm * 1.05, 2));
     }
+    // delivery fee for this order: by distance if slabs are set, else the restaurant's own fee
+    function dueFee(d) {
+      let r = rest(d.rid);
+      let p = plat();
+      return p.get('slabFarFee', 0) > 0 && r.get('lat', null) != null && d.get('loc', null) != null
+        ? (math.pow((d.loc.lng - r.lng) * r.cosLat * 111.32, 2) + math.pow((d.loc.lat - r.lat) * 110.57, 2) <= math.pow(p.get('slabNearKm', 0), 2)
+            ? p.get('slabNearFee', 0) : p.get('slabFarFee', 0))
+        : r.get('fee', 0);
+    }
+    function milkFee() {
+      return exists(/databases/$(database)/documents/settings/platform) ? plat().get('milkFee', 10) : 10;
+    }
+    // launch offer: a free-delivery order must use up one of the customer's free orders in the same write
+    function freeOk(o) {
+      let d = request.resource.data;
+      let me = /databases/$(database)/documents/users/$(request.auth.uid);
+      let used = exists(me) ? get(me).data.freeUsed : 0;
+      return d.mode == 'delivery'
+        && d.fee == 0
+        && d.delOff == dueFee(d)
+        && d.delOff > 0
+        && used < plat().get('freeOrders', 0)
+        && d.sub >= plat().get('freeMin', 0)
+        && getAfter(me).data.freeUsed == used + 1
+        && getAfter(me).data.lastFreeOrder == o;
+    }
+    function returnsFree(uid, oid) {
+      let path = /databases/$(database)/documents/orders/$(oid);
+      let before = get(path).data;
+      return before.uid == uid
+        && before.get('freeDel', false) == true
+        && before.status != 'cancelled'
+        && getAfter(path).data.status == 'cancelled'
+        && isOwner(before.rid);
+    }
+    match /users/{uid} {
+      allow read: if isAdmin() || (request.auth != null && request.auth.uid == uid);
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['freeUsed','lastFreeOrder'])
+        && request.resource.data.freeUsed == 1;
+      allow update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['freeUsed','lastFreeOrder'])
+        && request.resource.data.freeUsed == resource.data.freeUsed + 1;
+      // restaurant cancels a free-delivery order: give that one free delivery back (once, in the same write)
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['freeUsed','lastRefund'])
+        && request.resource.data.freeUsed == resource.data.freeUsed - 1
+        && returnsFree(uid, request.resource.data.lastRefund);
+      allow delete: if isAdmin();
+    }
     match /settings/{s} {
       allow read: if true;
       allow write: if isAdmin();
@@ -65,6 +115,8 @@ service cloud.firestore {
                     && request.resource.data.fee >= 0
                     && request.resource.data.pf >= 0
                     && request.resource.data.total == request.resource.data.sub + request.resource.data.fee + request.resource.data.pf
+                    && (request.resource.data.get('freeDel', false) == true ? freeOk(o)
+                        : !request.resource.data.keys().hasAny(['freeDel','delOff']))
                     && request.resource.data.items.size() > 0
                     && request.resource.data.items.size() <= 30
                     && rest(request.resource.data.rid).get('active', true) != false
@@ -107,7 +159,7 @@ service cloud.firestore {
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelReason','cancelBy'])
                         && request.resource.data.status == 'cancelled'
                         && request.resource.data.get('cancelBy', 'customer') == 'customer'
-                        && resource.data.status in ['pending','confirmed',0,1]);
+                        && resource.data.status in ['pending',0]);
       allow delete: if isAdmin();
     }
     match /orderCodes/{oid} {
@@ -117,6 +169,10 @@ service cloud.firestore {
       allow read: if request.auth != null && resource.data.uid == request.auth.uid;
     }
 
+    match /milkBoys/{uid} {
+      allow read: if isAdmin() || (request.auth != null && request.auth.uid == uid);
+      allow write: if isAdmin();
+    }
     match /milkOrders/{orderId} {
       allow create: if request.auth != null
                     && request.auth.token.firebase.sign_in_provider in ['google.com','phone']
@@ -125,13 +181,19 @@ service cloud.firestore {
                     && request.resource.data.plan == 'one'
                     && request.resource.data.quantityMl in [500, 1000]
                     && request.resource.data.unitPrice == (request.resource.data.quantityMl == 1000 ? 90 : 45)
-                    && request.resource.data.deliveryFee == 10
-                    && request.resource.data.total == request.resource.data.unitPrice + 10
+                    && request.resource.data.deliveryFee == milkFee()
+                    && request.resource.data.total == request.resource.data.unitPrice + request.resource.data.deliveryFee
                     && request.resource.data.days == 1
                     && request.resource.data.freeMilkDays == 0
-                    && milkAreaOk(request.resource.data);
-      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
-      allow update, delete: if isAdmin();
+                    && milkAreaOk(request.resource.data)
+                    && !request.resource.data.keys().hasAny(['boyUid','deliveredDates']);
+      allow read: if isAdmin() || (request.auth != null && (resource.data.uid == request.auth.uid || resource.data.get('boyUid', '') == request.auth.uid));
+      allow delete: if isAdmin();
+      allow update: if isAdmin() || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid
+        && exists(/databases/$(database)/documents/milkBoys/$(request.auth.uid))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'delivered'
+        && resource.data.status != 'cancelled');
     }
     match /milkSubscriptions/{subscriptionId} {
       allow create: if request.auth != null
@@ -145,9 +207,14 @@ service cloud.firestore {
                     && request.resource.data.days == (request.resource.data.plan == 'monthly' ? 30 : 7)
                     && request.resource.data.freeMilkDays == (request.resource.data.plan == 'monthly' ? 2 : 0)
                     && request.resource.data.total == request.resource.data.unitPrice * (request.resource.data.days - request.resource.data.freeMilkDays)
-                    && milkAreaOk(request.resource.data);
-      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
-      allow update, delete: if isAdmin();
+                    && milkAreaOk(request.resource.data)
+                    && !request.resource.data.keys().hasAny(['boyUid','deliveredDates']);
+      allow read: if isAdmin() || (request.auth != null && (resource.data.uid == request.auth.uid || resource.data.get('boyUid', '') == request.auth.uid));
+      allow delete: if isAdmin();
+      allow update: if isAdmin() || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid
+        && exists(/databases/$(database)/documents/milkBoys/$(request.auth.uid))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveredDates'])
+        && resource.data.status in ['confirmed','active']);
     }
     match /tracking/{oid} {
       allow read: if request.auth != null

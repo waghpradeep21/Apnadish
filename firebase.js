@@ -26,5 +26,5 @@ export const itemSales = o => o.sub ?? Math.max(0, (o.total || 0) - (o.fee || 0)
 export const fee = sales => commission(sales);
 export const isGoogle = u => !!u && u.providerData.some(p => p.providerId === "google.com");
 export const dayStr = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-// Any authenticated Firebase account may act as a customer. Firestore rules still restrict customer writes to supported sign-in providers.
-export const isCustomer = u => !!u;
+// Customers sign in with Google or phone OTP. Partner/admin password logins are not customers (the Firestore rules reject their orders).
+export const isCustomer = u => !!u && u.providerData.some(p => p.providerId === "google.com" || p.providerId === "phone");

@@ -213,3 +213,27 @@ body.home h3{display:flex;align-items:center;justify-content:space-between;margi
 @keyframes fs2{0%{opacity:0;transform:scale(1)}8%,50%{opacity:1}58%,100%{opacity:0;transform:scale(1.12)}}
 @keyframes fs3{0%{opacity:0;transform:scale(1)}6%,33%{opacity:1}39%,100%{opacity:0;transform:scale(1.12)}}
 @keyframes fs4{0%{opacity:0;transform:scale(1)}5%,25%{opacity:1}30%,100%{opacity:0;transform:scale(1.12)}}
+
+/* banner: whole image visible, text underneath */
+.ad-card{border-radius:19px;overflow:hidden;background:var(--card);border:1px solid var(--bd);box-shadow:var(--sh);cursor:pointer}
+.ad-img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#10231a}
+.ad-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px}
+.ad-strip b,.ad-strip small{display:block}.ad-strip small{opacity:.75;font-size:12px}
+.ad-go{flex:none;background:var(--ac);color:#fff;border-radius:10px;padding:8px 12px;font-weight:800;font-size:12px}
+/* large restaurant cards with sliding food photos */
+.card.rcard{display:block}
+.card.rcard .rimg{width:100%;height:auto;aspect-ratio:16/10;border-radius:0;min-height:0}
+.card.rcard .rb{padding:12px 14px}
+.card.rcard .rb>b{font-size:19px}
+.fdots{position:absolute;top:10px;left:0;right:0;display:flex;gap:6px;justify-content:center;z-index:2}
+.fdots u{width:7px;height:7px;border-radius:50%;background:#fff;opacity:.45;text-decoration:none}
+@keyframes fd2{0%,54%{opacity:1}55%,100%{opacity:.45}}
+@keyframes fd3{0%,36%{opacity:1}37%,100%{opacity:.45}}
+@keyframes fd4{0%,27%{opacity:1}28%,100%{opacity:.45}}
+/* map picker */
+.mapbox{position:fixed;inset:0;z-index:1000;background:var(--card);display:flex;flex-direction:column}
+.mapbar,.mapinfo{padding:10px 14px;font-weight:700;font-size:14px}
+.mapwrap{flex:1;position:relative;min-height:0}.mapview{position:absolute;inset:0}
+.mappin{position:absolute;left:50%;top:50%;transform:translate(-50%,-92%);font-size:38px;z-index:999;pointer-events:none}
+.mapbtns{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}.mapbtns button{flex:1}
+.mapbtns button:disabled{opacity:.4}

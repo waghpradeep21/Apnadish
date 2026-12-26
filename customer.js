@@ -1,6 +1,8 @@
 import { db, auth, esc, FLOW, LABEL, kind, sOf, sidx, isFinal, isOpen, stepName, isCustomer, dayStr } from "./firebase.js";
 import { sendOtp, verifyOtp, errText, loginHTML as phoneLogin } from "./phoneauth.js";
 import { splash } from "./ui.js";
+import { pickOnMap } from "./mappick.js";
+import { slabFee } from "./route.js";
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { doc, getDoc, addDoc, updateDoc, writeBatch, collection, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -17,6 +19,7 @@ let PS = { pfBelow: 150, pfPct: 5 };   // platform fee rule (set by admin): home
 const priceOf = m => (mode === "delivery" && m.dp > 0) ? m.dp : m.p;   // home delivery uses the admin delivery price, dine-in uses the restaurant price
 let F = Object.assign({ pay: "UPI" }, LS("form") || {});
 if (T) F.table = T;
+let freeUsed = null, unFree = null;   // free deliveries already used by this customer (null = not known, so no offer)
 let ordersErr = "", loginMsg = "", loginStep = 0, loginPhone = "", authReady = false, unMine = null, unTrack = null, etaTimer = null;
 const when = o => o.createdAt ? new Date(o.createdAt.seconds * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 
@@ -27,6 +30,7 @@ onAuthStateChanged(auth, u => {
   if (user && user.phoneNumber && !F.phone) F.phone = user.phoneNumber.replace(/\D/g, "").slice(-10);
   if (user) { loginStep = 0; loginMsg = ""; }
   watchMine();
+  watchFree();
   oid ? track() : draw();
 });
 if (!oid) init();
@@ -40,6 +44,15 @@ async function init() {
     try { const ps = await getDoc(doc(db, "settings", "platform")); if (ps.exists()) PS = { ...PS, ...ps.data() }; } catch (e) {}
     draw();
   } catch (e) { app.textContent = "Could not load restaurant: " + (e.code || e.message); }
+}
+function watchFree() {
+  if (unFree) { unFree(); unFree = null; }
+  freeUsed = null;
+  if (!user) return;
+  unFree = onSnapshot(doc(db, "users", user.uid), s => {
+    freeUsed = s.exists() ? (s.data().freeUsed || 0) : 0;
+    if (!oid && R) { keep(); draw(); }
+  }, () => { freeUsed = null; });
 }
 function watchMine() {
   if (unMine) { unMine(); unMine = null; }
@@ -67,9 +80,13 @@ function loy() {
 function calc() {
   let q2 = 0, sub = 0;
   (R.menu || []).forEach((m, i) => { const c = cart[i] || 0; q2 += c; sub += c * priceOf(m); });
-  const fee = mode === "delivery" && q2 ? (R.free && sub >= R.free ? 0 : (R.fee || 0)) : 0;
+  const fee = mode === "delivery" && q2 ? (R.free && sub >= R.free ? 0 : slabFee(PS, R, F.lat ? { lat: F.lat, lng: F.lng } : null)) : 0;
   const pf = mode === "delivery" && q2 && PS.pfPct > 0 && sub < PS.pfBelow ? Math.max(1, Math.round(sub * PS.pfPct / 100)) : 0;
-  return { q: q2, sub, fee, pf, total: sub + fee + pf };
+  // launch offer: first N deliveries free, paid for by ApnaDish
+  const left = user && freeUsed !== null ? Math.max(0, (PS.freeOrders || 0) - freeUsed) : 0;
+  const freeDel = fee > 0 && left > 0 && sub >= (PS.freeMin || 0);
+  const delOff = freeDel ? fee : 0;
+  return { q: q2, sub, fee: fee - delOff, pf, total: sub + fee - delOff + pf, freeDel, delOff, left };
 }
 function keep() {
   ["name", "phone", "addr", "table", "pay"].forEach(k => { const e = $(k); if (e) F[k] = e.value; });
@@ -131,18 +148,21 @@ function ordersHTML(L, my) {
 }
 function sheetHTML(c, L) {
   const lines = (R.menu || []).map((m, i) => ({ m, i })).filter(x => cart[x.i]);
-  const hint = mode === "delivery" && R.free ? (c.sub >= R.free ? "🎉 Free delivery applied" : `Add ₹${R.free - c.sub} more for free delivery`) : "";
+  const hint = c.freeDel ? `🎉 ApnaDish offer: free delivery! You save ₹${c.delOff}. (${c.left} free deliver${c.left > 1 ? "ies" : "y"} left including this one)`
+    : mode === "delivery" && c.left > 0 && c.fee > 0 && c.sub < (PS.freeMin || 0) ? `Add ₹${PS.freeMin - c.sub} more to get free delivery (ApnaDish offer)`
+    : mode === "delivery" && R.free ? (c.sub >= R.free ? "🎉 Free delivery applied" : `Add ₹${R.free - c.sub} more for free delivery`) : "";
   return `<div class="sheet-bg" data-a="closecart"></div><div class="sheet">
   <div class="row"><h3 style="margin:0">Your cart</h3><button data-a="closecart">✕</button></div>
   <div class="card" style="margin-top:10px">${lines.map(({ m, i }) => `<div class="row" style="padding:7px 0"><span><span class="vd" style="color:${m.v === false ? "#e03131" : "#1ba672"}"></span>${esc(m.n)}</span>
     <span class="stp" style="min-width:80px"><button data-d="-1" data-i="${i}">−</button><span>${cart[i]}</span><button data-d="1" data-i="${i}">+</button></span><b>₹${priceOf(m) * cart[i]}</b></div>`).join("")}</div>
   ${T ? "" : `<div class="tabs"><button class="${mode === "dinein" ? "on" : ""}" data-a="mode" data-m="dinein">🍽️ Dine-in</button><button class="${mode === "delivery" ? "on" : ""}" data-a="mode" data-m="delivery">🛵 Home delivery</button></div>`}
   <div class="card">${mode === "delivery"
-    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">${F.lat ? "📍 Location saved ✓ (tap to update)" : "📍 Select my location (required)"}</button><div class="mu" style="margin-bottom:8px">${geoMsg()}</div>`
+    ? `<input id="name" placeholder="Your name" value="${esc(F.name)}"><input id="phone" type="tel" placeholder="Phone number (restaurant may call)" value="${esc(F.phone)}"><input id="addr" placeholder="Address / landmark" value="${esc(F.addr)}"><button data-a="loc" style="width:100%;margin-bottom:6px">📍 Deliver to where I am now</button><button data-a="map" style="width:100%;margin-bottom:6px">🗺️ Choose another place on map</button><div class="mu" style="margin-bottom:8px">${geoMsg()}</div>`
     : `${T ? `<div class="row" style="margin-bottom:8px"><b>🍽️ Table ${esc(T)}</b><span class="mu">set from the QR code</span></div>` : `<input id="table" placeholder="Table number" value="${esc(F.table)}">`}<input id="phone" type="tel" placeholder="Your mobile number" value="${esc(F.phone)}">`}
     <label>Payment</label><select id="pay"><option ${F.pay === "UPI" ? "selected" : ""}>UPI</option><option ${F.pay === "Cash" ? "selected" : ""}>Cash</option></select></div>
   ${L && L.avail ? `<div class="card"><label style="font-size:14px;color:var(--tx)"><input type="checkbox" id="rd" ${redeem ? "checked" : ""} style="width:auto;margin:0 8px 0 0"> 🎁 Claim free reward: ${esc(L.reward)}</label></div>` : ""}
   <div class="card bill"><div><span>Item total</span><span>₹${c.sub}</span></div>${mode === "delivery" ? `<div><span>Delivery fee</span><span>${c.fee ? "₹" + c.fee : "Free"}</span></div>` : ""}${c.pf ? `<div><span>Platform fee</span><span>₹${c.pf}</span></div>` : ""}<div class="t"><span>To pay</span><span>₹${c.total}</span></div>${hint ? `<div class="mu" style="display:block">${hint}</div>` : ""}</div>
+  ${mode === "delivery" && PS.slabFarFee > 0 && R.lat != null ? `<div class="mu" style="margin-bottom:8px">Delivery fee: ₹${PS.slabNearFee} up to ${PS.slabNearKm} km, ₹${PS.slabFarFee} beyond.</div>` : ""}
   <div class="err" id="err"></div>
   ${user ? `<button class="big" data-a="place">Place order · ₹${c.total}</button>` : loginHTML()}</div>`;
 }
@@ -153,7 +173,7 @@ function draw() {
   if (cartOpen && !c.q) cartOpen = false;
   document.body.style.overflow = cartOpen ? "hidden" : "";
   const first = user ? (user.displayName || "").split(" ")[0] || (user.phoneNumber ? "+91 " + user.phoneNumber.slice(-10) : "Account") : "";
-  app.innerHTML = `<div class="hero"><div class="row">${P.get("m") === "delivery" ? `<a class="ghost" style="text-decoration:none;display:inline-grid;place-items:center;padding:0 12px;border-radius:10px" href="delivery.html">‹ Restaurants</a>` : `<span class="hs">Welcome to</span>`}${user ? `<button class="ghost" data-a="lo">${esc(first)} · Logout</button>` : `<button class="ghost" data-a="g">Login</button>`}</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}<div class="hd">⏱ ${(R.prep || 20) + (R.dtime || 15)}-${(R.prep || 20) + (R.dtime || 15) + 10} mins${R.fee === 0 ? " · Free delivery" : R.free ? " · Free delivery above ₹" + R.free : ""}</div>${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
+  app.innerHTML = `<div class="hero"><div class="row">${P.get("m") === "delivery" ? `<a class="ghost" style="text-decoration:none;display:inline-grid;place-items:center;padding:0 12px;border-radius:10px" href="delivery.html">‹ Restaurants</a>` : `<span class="hs">Welcome to</span>`}${user ? `<button class="ghost" data-a="lo">${esc(first)} · Logout</button>` : `<button class="ghost" data-a="g">Login</button>`}</div><h1>${esc(R.name)}</h1>${T ? `<div class="hd">🍽️ Table ${esc(T)}</div>` : ""}<div class="hd">⏱ ${(R.prep || 20) + (R.dtime || 15)}-${(R.prep || 20) + (R.dtime || 15) + 10} mins${R.fee === 0 && !(PS.slabFarFee > 0) ? " · Free delivery" : R.free ? " · Free delivery above ₹" + R.free : ""}</div>${R.desc ? `<div class="hd">${esc(R.desc)}</div>` : ""}</div>
   <div class="tabs"><button class="${view === "menu" ? "on" : ""}" data-a="view" data-v="menu">Menu</button><button class="${view === "orders" ? "on" : ""}" data-a="view" data-v="orders">My orders${openN ? ` (${openN})` : ""}</button></div>
   ${view === "menu" ? (!user && loginMsg ? `<div class="err">${esc(loginMsg)}</div>` : "") + menuHTML(L) : !user ? loginHTML() : (ordersErr ? `<div class="card err">Could not load your orders (${esc(ordersErr)}).</div>` : ordersHTML(L, my))}
   ${c.q && view === "menu" ? `<div class="cartbar" data-a="opencart"><span><b>${c.q} item${c.q > 1 ? "s" : ""}</b> · ₹${c.sub}</span><b>View cart ›</b></div>` : ""}
@@ -177,6 +197,9 @@ app.addEventListener("click", e => {
   else if (a === "closecart") { keep(); cartOpen = false; draw(); }
   else if (a === "mode") { keep(); mode = t.dataset.m; draw(); }
   else if (a === "loc") { keep(); F.locErr = false; navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { F.lat = p.coords.latitude; F.lng = p.coords.longitude; F.latT = Date.now(); draw(); }, () => { F.locErr = true; draw(); }, { enableHighAccuracy: true, timeout: 15000 }) : (F.locErr = true, draw()); }
+  else if (a === "map") { keep(); const lim = R.lat != null ? (R.radius || 0) : 0;
+    pickOnMap({ start: F.lat ? { lat: F.lat, lng: F.lng } : null, centre: R.lat != null ? { lat: R.lat, lng: R.lng } : null, limitKm: lim })
+      .then(p => { if (p) { F.lat = p.lat; F.lng = p.lng; F.latT = 0; F.locErr = false; draw(); } }); }
   else if (a === "place") place();
   else if (a === "cx") {
     const why = prompt("Why are you cancelling? (optional)");
@@ -196,15 +219,19 @@ async function place() {
   if (mode === "dinein" && !(F.table || "").trim()) { err.textContent = "Please enter your table number."; return; }
   if (mode === "dinein" && (F.phone || "").replace(/\D/g, "").length < 10) { err.textContent = "Please enter your 10-digit mobile number."; return; }
   if (mode === "delivery" && (!F.name?.trim() || (F.phone || "").replace(/\D/g, "").length < 10 || !F.addr?.trim())) { err.textContent = "Please fill name, 10-digit phone and address."; return; }
-  if (mode === "delivery" && !F.lat) { err.textContent = "Please tap 📍 Select my location before ordering."; return; }
+  if (mode === "delivery" && !F.lat) { err.textContent = "Please select the delivery location first."; return; }
   let orderLoc = mode === "delivery" ? { lat: F.lat, lng: F.lng } : null;
   const need = R.lat != null ? (mode === "delivery" ? (R.radius || 0) : (R.dineKm || 0)) : 0;
-  if (need > 0) {
+  if (need > 0 && mode === "dinein") {
     err.textContent = "Checking your location…";
     try { orderLoc = await getLoc(); } catch (e) { err.textContent = "Please allow location access. We check that you are inside our service area."; return; }
     const d = km(R.lat, R.lng, orderLoc.lat, orderLoc.lng);
     if (d > need) { err.textContent = mode === "delivery" ? `Sorry, you are ${d.toFixed(1)} km away. We deliver only within ${need} km.` : `Dine-in orders can be placed only from inside the restaurant (you are ${d.toFixed(1)} km away).`; return; }
     err.textContent = "";
+  }
+  if (need > 0 && mode === "delivery") {
+    const d = km(R.lat, R.lng, F.lat, F.lng);
+    if (d > need) { err.textContent = `This delivery point is ${d.toFixed(1)} km away. We deliver only within ${need} km.`; return; }
   }
   const items = R.menu.map((m, i) => ({ n: m.n, p: priceOf(m), rp: m.p, q: cart[i] || 0 })).filter(x => x.q);
   const useReward = !!(redeem && L && L.avail);
@@ -215,7 +242,8 @@ async function place() {
     bt.set(ref, {
       uid: user.uid, cname: user.displayName || F.name || user.phoneNumber || "", rid, rname: R.name, rphone: R.wa || "", mode, items, sub: c.sub, fee: c.fee, pf: c.pf, total: c.total,
       name: F.name || "", phone: F.phone || "", addr: F.addr || "", table: F.table || "", pay: F.pay,
-      upi: R.upi || "", paid: false, estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: orderLoc, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp() });
+      upi: R.upi || "", paid: false, estMin: (R.prep || 20) + (mode === "delivery" ? (R.dtime || 15) : 0), loc: orderLoc, redeem: useReward, reward: useReward ? L.reward : "", visits: L ? L.cnt : 0, status: "pending", day: dayStr(), month: dayStr().slice(0, 7), createdAt: serverTimestamp(), ...(c.freeDel ? { freeDel: true, delOff: c.delOff } : {}) });
+    if (c.freeDel) bt.set(doc(db, "users", user.uid), { freeUsed: freeUsed + 1, lastFreeOrder: ref.id });
     if (mode === "delivery") bt.set(doc(db, "orderCodes", ref.id), { uid: user.uid, code });   // delivery OTP, readable only by this customer
     await bt.commit(); const d = ref;
     cart = {}; SV("cart-" + rid, {}); redeem = false; F.lat = F.lng = undefined; document.body.style.overflow = "";
@@ -244,7 +272,7 @@ function track() {
     ${o.boy ? `<div class="card row"><span>🛵 <b>${esc(o.boy.n)}</b> (delivery partner)</span>${bp ? `<a class="btn" href="tel:+91${bp}">📞 Call</a>` : ""}</div>` : ""}
     <div class="card mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}</div>
     ${ph ? `<a class="btn" href="tel:+${ph}">📞 Call restaurant</a> ` : ""}
-    ${["pending", "confirmed"].includes(sOf(o)) ? `<button data-a="cx">Cancel order</button>` : `<div class="mu" style="margin-top:8px">Cancel is available only before the kitchen starts preparing.</div>`}
+    ${sOf(o) === "pending" ? `<button data-a="cx">Cancel order</button><div class="mu" style="margin-top:6px">You can cancel free until the restaurant accepts.${o.paid ? " Your UPI payment will be refunded in full." : ""}</div>` : sOf(o) === "out_for_delivery" ? `<div class="mu" style="margin-top:8px">Your food is on the way. It cannot be cancelled or refunded now.</div>` : `<div class="mu" style="margin-top:8px">The restaurant has accepted your order. To cancel, please call the restaurant; a refund is at their discretion.</div>${ph ? `<a class="btn" style="display:inline-block;margin-top:6px" href="tel:+${ph}">📞 Call restaurant</a>` : ""}`}
     <p><a href="?r=${esc(o.rid)}">‹ Back to menu</a></p><p class="mu">This page updates live.</p>`;
     if (sOf(o) === "out_for_delivery" && o.mode === "delivery") showMap(o); else stopMap();
     etaTimer = setInterval(() => { const e = $("eta"); if (e) e.innerHTML = etaHTML(o); }, 30000);
@@ -303,10 +331,10 @@ function getLoc() {
 function geoMsg() {
   if (F.locErr) return "Could not get location. Allow location access and try again.";
   const lim = R.lat != null && R.radius > 0 ? R.radius : 0;
-  if (!lim) return "Helps the delivery partner find you (optional).";
-  if (!F.lat) return `We deliver within ${lim} km. Tap the button so we can check your location.`;
+  if (!F.lat) return lim ? `Select the delivery point (required). We deliver within ${lim} km.` : "Select the delivery point (required).";
+  if (!lim) return "✅ Delivery point selected.";
   const d = km(R.lat, R.lng, F.lat, F.lng);
-  return d <= lim ? `✅ You are ${d.toFixed(1)} km away. Delivery is available.` : `❌ You are ${d.toFixed(1)} km away. We deliver only within ${lim} km.`;
+  return d <= lim ? `✅ Delivery point is ${d.toFixed(1)} km away. Delivery is available.` : `❌ Delivery point is ${d.toFixed(1)} km away. We deliver only within ${lim} km.`;
 }
 
 function payHTML(o) {

@@ -1,15 +1,14 @@
 import { db, auth, esc, sOf, stepName, isOpen, isCustomer } from "./firebase.js";
 import { sendOtp, verifyOtp, errText, loginHTML as phoneLogin } from "./phoneauth.js";
-import { splash } from "./ui.js";
+let PS = {};
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { collection, getDocs, query, where, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, getDocs, query, where, onSnapshot, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const app = document.getElementById("app");
 const LS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const SV = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 let list = [], banners = [], mine = [], user = null, unsub = null, bannerUnsub = null, tab = "food", q = "", kw = "", loginMsg = "", loginStep = 0, loginPhone = "", ready = false, ordersErr = "", bannerIndex = 0, bannerTimer = null;
 document.body.classList.add("home");
-splash("Welcome to ApnaDish", "", "home");
 
 const CATS = [["Milk", "category-images/milk.webp", []], ["Biryani", "category-images/biryani.webp", ["biryani"]], ["Noodles", "category-images/noodles.webp", ["noodle", "manchurian"]], ["Fried rice", "category-images/fried-rice.webp", ["fried rice", "rice"]], ["Pizza", "category-images/pizza.webp", ["pizza"]], ["Burger", "category-images/burger.webp", ["burger"]],
   ["Shawarma", "category-images/shawarma.webp", ["shawarma", "alfaham"]], ["Dosa", "category-images/dosa.webp", ["dosa", "idli"]], ["Sweets", "category-images/sweets.webp", ["sweet", "jamun", "brownie", "cake", "meetha"]], ["Drinks", "category-images/drinks.webp", ["coffee", "tea", "mojito", "lemonade", "juice", "shake"]]];
@@ -46,21 +45,24 @@ function bannerHTML() {
   const active = banners.filter(b => b.active !== false).sort((a,b) => (a.order || 0) - (b.order || 0));
   if (!active.length) return `<div class="ad-banner ad-empty"><div><small>APNADISH SPECIAL</small><h2>Good food, great moments.</h2><p>Explore delicious food near you.</p></div><span>🍛</span></div>`;
   bannerIndex = bannerIndex % active.length;
-  return `<div class="banner-wrap"><div class="ad-banner" id="adBanner" data-a="banner" data-bid="${esc(active[bannerIndex].id)}" style="${active[bannerIndex].imageUrl ? `background-image:linear-gradient(90deg,rgba(8,35,24,.82),rgba(8,35,24,.12)),url('${esc(active[bannerIndex].imageUrl)}')` : `background:${grad(active[bannerIndex].title || 'ApnaDish')}`}" role="button" tabindex="0"><div class="ad-copy"><small>${esc(active[bannerIndex].tag || 'HOT DEAL')}</small><h2>${esc(active[bannerIndex].title || 'Special offer')}</h2><p>${esc(active[bannerIndex].subtitle || '')}</p><span class="ad-cta">${esc(active[bannerIndex].buttonText || 'ORDER NOW')} →</span></div></div><button class="ad-arrow prev" data-a="banner-prev" aria-label="Previous banner">‹</button><button class="ad-arrow next" data-a="banner-next" aria-label="Next banner">›</button><div class="ad-dots">${active.map((b,i)=>`<button class="ad-dot ${i===bannerIndex?'on':''}" data-a="banner-go" data-i="${i}" aria-label="Banner ${i+1}"></button>`).join('')}</div></div>`;
+  const x = active[bannerIndex];
+  const dots = active.length > 1 ? `<div class="ad-dots">${active.map((b,i)=>`<button class="ad-dot ${i===bannerIndex?'on':''}" data-a="banner-go" data-i="${i}" aria-label="Banner ${i+1}"></button>`).join('')}</div>` : "";
+  const art = x.imageUrl ? `<img class="ad-img" src="${esc(x.imageUrl)}" alt="${esc(x.title || 'Offer')}">` : "";
+  return `<div class="banner-wrap"><div class="ad-card" id="adBanner" data-a="banner" data-bid="${esc(x.id)}" role="button" tabindex="0">${art}<div class="ad-strip"${art ? "" : ` style="background:${grad(x.title || 'ApnaDish')};color:#fff;padding:22px 16px"`}><div><b>${esc(x.title || 'Special offer')}</b><small>${esc(x.subtitle || '')}</small></div><span class="ad-go">${esc(x.buttonText || 'ORDER NOW')}</span></div></div>${dots}</div>`;
 }
 const restaurantMark = r => r.logoUrl ? `<img class="restaurant-logo" src="${esc(r.logoUrl)}" alt="${esc(r.name)} logo" loading="lazy" onerror="this.style.display='none'">` : `<span class="restaurant-logo logo-fallback">${esc((r.name || "R").trim().slice(0,1).toUpperCase())}</span>`;
 // moving food photos on restaurant cards, picked from what the menu sells
 function slides(r) {
   const names = (r.menu || []).map(m => String(m.n || "").toLowerCase());
   const imgs = CATS.filter(c => c[2].length && names.some(n => c[2].some(k => k === "tea" ? /\btea\b/.test(n) : n.includes(k)))).map(c => c[1]).slice(0, 4);
-  if (!imgs.length) return "";
+  if (!imgs.length) imgs.push("category-images/biryani.webp", "category-images/fried-rice.webp", "category-images/noodles.webp");
   const n = imgs.length;
-  return `<div class="fslide" style="background-image:url('${imgs[0]}')">${n > 1 ? imgs.map((u, i) => `<i style="background-image:url('${u}');animation:fs${n} ${n * 3}s ${i * 3}s infinite"></i>`).join("") : `<i class="one" style="background-image:url('${imgs[0]}')"></i>`}</div>`;
+  return `<div class="fslide" style="background-image:url('${imgs[0]}')">${n > 1 ? imgs.map((u, i) => `<i style="background-image:url('${u}');animation:fs${n} ${n * 3}s ${i * 3}s infinite"></i>`).join("") + `<span class="fdots">${imgs.map((u, i) => `<u style="animation:fd${n} ${n * 3}s ${i * 3}s infinite"></u>`).join("")}</span>` : `<i class="one" style="background-image:url('${imgs[0]}')"></i>`}</div>`;
 }
 const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : slides(r) || `<span class="em">${remo(r)}</span>`}<div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
   <b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins</div><div class="mu dl">${esc((r.menu || []).slice(0, 2).map(m => m.n).join(", "))}</div></a>`;
 const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : slides(r) || `<span style="font-size:36px">${remo(r)}</span>`}</div>
-  <div class="rb"><b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
+  <div class="rb"><b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${PS.slabFarFee > 0 && r.lat != null ? `₹${PS.slabNearFee}–${PS.slabFarFee} delivery` : r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
   <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div>${(r.offers || []).slice(0, 2).map(x => `<div class="of">🎉 ${esc(x)}</div>`).join("")}</div></a>`;
 function feedFood() {
   const rs = filtered().slice().sort((a, b) => (a.open === false) - (b.open === false));
@@ -151,11 +153,11 @@ function resetBannerTimer() {
 // Live restaurant and banner subscriptions: admin changes appear without a customer refresh.
 onSnapshot(collection(db, "restaurants"), s => {
   list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => r.active !== false);
-  ready = true; draw();
+  SV("cache-rest", list); ready = true; draw();
 }, e => { app.textContent = "Could not load restaurants: " + (e.code || e.message); });
 bannerUnsub = onSnapshot(collection(db, "banners"), s => {
   banners = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(b => b.active !== false).sort((a,b) => (a.order || 0) - (b.order || 0));
-  bannerIndex = 0; if (ready) { feed(); resetBannerTimer(); }
+  SV("cache-banners", banners.map(({ createdAt, updatedAt, ...b }) => b)); bannerIndex = 0; if (ready) { feed(); resetBannerTimer(); }
 }, e => console.warn("Banner updates unavailable", e));
 resetBannerTimer(); resetSearchHintTimer();
 onAuthStateChanged(auth, u => {
@@ -168,6 +170,9 @@ onAuthStateChanged(auth, u => {
   }, e => { ordersErr = e.code || e.message; if (ready) draw(); });
   if (ready) draw();
 });
+getDoc(doc(db, "settings", "platform")).then(x => { if (x.exists()) { PS = x.data(); if (ready) feed(); } }).catch(() => {});
+list = LS("cache-rest") || []; banners = LS("cache-banners") || [];
+if (list.length) { ready = true; draw(); }
 
 async function doSend() {
   const p = (document.getElementById("lp") ? document.getElementById("lp").value : loginPhone).replace(/\D/g, "").slice(-10);
