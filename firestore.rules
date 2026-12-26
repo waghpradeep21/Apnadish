@@ -41,6 +41,13 @@ service cloud.firestore {
             ? p.get('slabNearFee', 0) : p.get('slabFarFee', 0))
         : r.get('fee', 0);
     }
+    function isBoy() {
+      return request.auth != null && exists(/databases/$(database)/documents/deliveryBoys/$(request.auth.uid));
+    }
+    // one-time milk cannot be ordered for a day marked out of stock
+    function milkStockOk(data) {
+      return !exists(/databases/$(database)/documents/settings/platform) || data.startDate != plat().get('milkOutDate', '');
+    }
     function milkFee() {
       return exists(/databases/$(database)/documents/settings/platform) ? plat().get('milkFee', 10) : 10;
     }
@@ -98,6 +105,15 @@ service cloud.firestore {
       allow read: if isAdmin() || isOwner(r);
       allow write: if isAdmin();
     }
+    // common food delivery boys (all restaurants)
+    match /deliveryBoys/{uid} {
+      allow read: if isAdmin() || (request.auth != null && (request.auth.uid == uid
+        || exists(/databases/$(database)/documents/partners/$(request.auth.uid))));
+      allow write: if isAdmin();
+    }
+    match /partners/{uid} {
+      allow read, write: if isAdmin();
+    }
     match /banners/{bannerId} {
       allow read: if true;
       allow create, update, delete: if isAdmin();
@@ -126,8 +142,20 @@ service cloud.firestore {
       allow get, list: if isAdmin()
                        || (request.auth != null && resource.data.uid == request.auth.uid)
                        || (request.auth != null && resource.data.get('boyUid', '') == request.auth.uid)
+                       || (isBoy() && resource.data.boyUid == null && resource.data.mode == 'delivery'
+                           && resource.data.status in ['confirmed','preparing'])
                        || isOwner(resource.data.rid);
-      allow update: if (isOwner(resource.data.rid)
+      allow update: if (isBoy()
+                        && resource.data.get('boyUid', null) == null
+                        && resource.data.mode == 'delivery'
+                        && resource.data.status in ['confirmed','preparing']
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boy','boyUid','boyAck'])
+                        && request.resource.data.boyUid == request.auth.uid
+                        && request.resource.data.boyAck == true
+                        && request.resource.data.boy.keys().hasOnly(['n','ph'])
+                        && request.resource.data.boy.n == get(/databases/$(database)/documents/deliveryBoys/$(request.auth.uid)).data.n
+                        && request.resource.data.boy.ph == get(/databases/$(database)/documents/deliveryBoys/$(request.auth.uid)).data.ph)
+                    || (isOwner(resource.data.rid)
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','boy','boyUid','boyAck','etaAt','etaMin','paid','cancelReason','cancelBy'])
                         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
                             || (resource.data.status in ['pending','confirmed','preparing','out_for_delivery']
@@ -186,6 +214,7 @@ service cloud.firestore {
                     && request.resource.data.days == 1
                     && request.resource.data.freeMilkDays == 0
                     && milkAreaOk(request.resource.data)
+                    && milkStockOk(request.resource.data)
                     && !request.resource.data.keys().hasAny(['boyUid','deliveredDates']);
       allow read: if isAdmin() || (request.auth != null && (resource.data.uid == request.auth.uid || resource.data.get('boyUid', '') == request.auth.uid));
       allow delete: if isAdmin();

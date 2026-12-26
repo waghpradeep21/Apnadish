@@ -102,6 +102,7 @@ function onPos(p) {
 }
 
 /* ================= PLATFORM ADMIN ================= */
+let stopMilkWatch = null;
 function superDash() {
   amonth = amonth || ym0();
   app.innerHTML = `<div class="row"><div class="brand" style="margin:0"><div class="hmark" style="background:var(--card);box-shadow:var(--sh)"><img src="logo-mark.png" alt=""></div><b>ApnaDish Admin</b></div><button id="out">Logout</button></div>
@@ -126,9 +127,8 @@ function superDash() {
     <label>Milk one-time delivery fee ₹</label><input id="ps-milkfee" type="number" value="${PLAT.milkFee ?? 10}">
     <button class="big" id="ps-save">Save settings</button><div class="mu" id="ps-m" style="margin-top:6px">Customers see the platform fee only at order time, when it applies. Dine-in orders have no platform fee.</div></details>
   <details class="card"><summary><b>🛵 Delivery boys</b></summary>
-    <label>Restaurant</label><select id="db-r"><option value="">Select restaurant</option></select>
-    <div id="db-list"></div>
-    <div id="db-form" style="display:none"><input id="b-n" placeholder="Name"><input id="b-p" type="tel" placeholder="Phone"><input id="b-u" placeholder="Login username" autocapitalize="none"><input id="b-w" placeholder="Password (6+)"><button class="big" id="b-add">Add delivery boy</button><div class="err" id="b-e"></div></div></details>
+    <div class="mu">These delivery boys get orders from all restaurants.</div><div id="db-list"></div>
+    <div id="db-form"><input id="b-n" placeholder="Name"><input id="b-p" type="tel" placeholder="Phone"><input id="b-u" placeholder="Login username" autocapitalize="none"><input id="b-w" placeholder="Password (6+)"><button class="big" id="b-add">Add delivery boy</button><div class="err" id="b-e"></div></div></details>
   <details class="card"><summary><b>➕ Create restaurant + login</b></summary>
     <input id="cn" placeholder="Restaurant name"><input id="cid" placeholder="Link id (letters, e.g. dawath)" autocapitalize="none"><input id="cwa" placeholder="Restaurant phone with 91">
     <input id="cu" placeholder="Login username" autocapitalize="none"><input id="cp" placeholder="Temporary password (6+)"><input id="cf" type="number" placeholder="Monthly plan fee ₹ (default 499)">
@@ -149,6 +149,8 @@ function superDash() {
   <details class="card" id="milk-admin" open><summary><b>🥛 ApnaDish Milk – Orders & Subscriptions</b></summary>
     <div class="tiles" id="milk-tiles" style="margin:10px 0"></div>
     <div class="row" style="gap:8px;flex-wrap:wrap"><button data-milk-tab="orders" class="chip on">One-time orders</button><button data-milk-tab="subs" class="chip">Subscriptions</button><button data-milk-tab="route" class="chip">🛵 Assign route</button><button id="milk-refresh" class="chip">Refresh</button></div>
+    <div id="snd"></div>
+    <div class="card" style="margin:8px 0"><b>Milk stock</b><div class="row" style="gap:8px;margin-top:6px"><input type="date" id="mo-date" style="margin:0"><button id="mo-set">🚫 Out of stock</button><button id="mo-clear">✅ In stock</button></div><div class="mu" id="mo-msg" style="margin-top:6px"></div></div>
     <div id="milk-admin-list" class="mu">Loading milk orders…</div>
   </details>
   <details class="card"><summary><b>🎨 Appearance</b></summary>${window.ApnaTheme ? ApnaTheme.html() : ""}</details>
@@ -159,6 +161,15 @@ function superDash() {
   setupBannerAdmin();
   setupBoyAdmin();
   setupMilkAdmin();
+  if (stopMilkWatch) stopMilkWatch();
+  let seen = -1;
+  stopMilkWatch = onSnapshot(query(collection(db, "milkOrders"), where("status", "==", "pending")), q => {
+    const n = q.docs.filter(d => d.data().deliverySlot === "Now" && d.data().startDate === localDate()).length;
+    alarm(n, "instant milk order(s)");
+    if (seen >= 0 && q.docs.length !== seen) loadMilkAdmin();
+    seen = q.docs.length;
+  }, () => {});
+  unsub = () => { stopMilkWatch(); stopMilkWatch = null; };
   $("ps-save").onclick = async () => {
     const v = { pfBelow: Math.max(0, +$("ps-th").value || 0), pfPct: Math.max(0, +$("ps-pct").value || 0), commission: Math.max(0, +$("ps-com").value || 0), freeOrders: Math.max(0, Math.floor(+$("ps-fn").value || 0)), freeMin: Math.max(0, +$("ps-fm").value || 0), slabNearKm: Math.max(0, +$("ps-snk").value || 0), slabNearFee: Math.max(0, +$("ps-snf").value || 0), slabFarFee: Math.max(0, +$("ps-sff").value || 0), milkFee: Math.max(0, +$("ps-milkfee").value || 0) };
     const mlat = parseFloat($("ps-mlat").value), mlng = parseFloat($("ps-mlng").value), mkm = Math.max(0, +$("ps-mkm").value || 0);
@@ -187,6 +198,15 @@ async function setupMilkAdmin() {
     renderMilkAdmin();
   });
   $("milk-refresh").onclick = loadMilkAdmin;
+  const showStock = () => { $("mo-msg").textContent = PLAT.milkOutDate && PLAT.milkOutDate >= localDate() ? "Out of stock on " + PLAT.milkOutDate + ": one-time orders for that day are blocked." : "In stock."; };
+  const setStock = async milkOutDate => {
+    try { await setDoc(doc(db, "settings", "platform"), { milkOutDate }, { merge: true }); PLAT.milkOutDate = milkOutDate; showStock(); }
+    catch (e) { $("mo-msg").textContent = "Could not save (" + (e.code || e.message) + ")."; }
+  };
+  $("mo-date").value = localDate();
+  $("mo-set").onclick = () => setStock($("mo-date").value || localDate());
+  $("mo-clear").onclick = () => setStock("");
+  getDoc(doc(db, "settings", "platform")).then(p => { if (p.exists()) PLAT.milkOutDate = p.data().milkOutDate || ""; showStock(); }).catch(() => {});
   box.addEventListener("click", async e => {
     const b = e.target.closest("[data-milk-update],[data-milk-paid]"); if (!b) return;
     const isSub = b.dataset.collection === "milkSubscriptions", id = b.dataset.milkUpdate || b.dataset.milkPaid;
@@ -245,7 +265,7 @@ async function renderMilkRoute(box) {
   const due = routeOrder(all.filter(x => (x.deliverySlot || "Morning") === milkSlot && milkDue(x, x.col === "milkSubscriptions", milkDate)),
     PLAT.milkLat != null ? { lat: PLAT.milkLat, lng: PLAT.milkLng } : null);
   const name = uid => boys.find(b => b.uid === uid)?.n;
-  box.innerHTML = `<div class="row" style="gap:8px"><input type="date" id="mr-date" value="${milkDate}" style="margin:0"><select id="mr-slot" style="margin:0">${["Morning", "Evening"].map(v => `<option ${v === milkSlot ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+  box.innerHTML = `<div class="row" style="gap:8px"><input type="date" id="mr-date" value="${milkDate}" style="margin:0"><select id="mr-slot" style="margin:0">${["Now", "Morning", "Evening"].map(v => `<option ${v === milkSlot ? "selected" : ""}>${v}</option>`).join("")}</select></div>
     <div class="mu" style="margin:8px 0">${due.length} deliveries. Listed in route order. Confirm a subscription first so that it appears here.</div>
     ${due.map((x, i) => `<label class="card" style="display:block;margin:6px 0;color:var(--tx)"><input type="checkbox" class="mr-pick" value="${i}" ${x.boyUid ? "" : "checked"} style="width:auto;margin-right:8px"><b>${i + 1}. ${esc(x.customerName || "Customer")}</b> · ${x.quantityMl === 1000 ? "1 L" : "500 ml"}<div class="mu">${esc(x.address || "")}<br>${name(x.boyUid) ? "🛵 " + esc(name(x.boyUid)) : "Not assigned"}${milkDone(x, x.col === "milkSubscriptions", milkDate) ? " · ✅ Delivered" : ""}</div></label>`).join("")}
     <div class="row" style="gap:8px"><select id="mr-boy" style="margin:0;flex:1"><option value="">Unassign</option>${boys.map(b => `<option value="${esc(b.uid)}">${esc(b.n)}</option>`).join("")}</select><button class="act" id="mr-go">Assign selected</button></div>
@@ -283,8 +303,8 @@ function milkBoyDash(u, me) {
       .filter(x => (x.deliverySlot || "Morning") === slot && milkDue(x, x.col === "milkSubscriptions", today)),
       PLAT.milkLat != null ? { lat: PLAT.milkLat, lng: PLAT.milkLng } : null);
     const todo = mine.filter(x => !milkDone(x, x.col === "milkSubscriptions", today));
-    app.innerHTML = `<div class="row"><h1>🥛 ${esc(me.n)}</h1><button id="out">Logout</button></div>
-      <div class="tabs">${["Morning", "Evening"].map(v => `<button class="${v === slot ? "on" : ""}" data-slot="${v}">${v}</button>`).join("")}</div>
+    app.innerHTML = `<div id="snd"></div><div class="row"><h1>🥛 ${esc(me.n)}</h1><button id="out">Logout</button></div>
+      <div class="tabs">${["Now", "Morning", "Evening"].map(v => `<button class="${v === slot ? "on" : ""}" data-slot="${v}">${v}</button>`).join("")}</div>
       <div class="mu" style="margin-bottom:8px">Today ${today}: ${todo.length} to deliver, ${mine.length - todo.length} done</div>
       ${err ? `<div class="card err">${esc(err)}</div>` : ""}
       ${mapLinks(todo).map((l, i) => `<a class="btn big" style="display:block;margin-bottom:6px" target="_blank" rel="noopener" href="${esc(l)}">🗺️ Route part ${i + 1}</a>`).join("")}
@@ -300,7 +320,7 @@ function milkBoyDash(u, me) {
     });
   };
   const watch = (col, set) => onSnapshot(query(collection(db, col), where("boyUid", "==", u.uid)), s => { set(s.docs.map(d => ({ id: d.id, ...d.data() }))); draw(); }, e => { err = e.code || e.message; draw(); });
-  const a = watch("milkOrders", v => orders = v), b = watch("milkSubscriptions", v => subs = v);
+  const a = watch("milkOrders", v => { orders = v; const n = v.filter(x => x.deliverySlot === "Now" && x.startDate === localDate() && !["delivered", "cancelled"].includes(x.status)).length; if (n) slot = "Now"; alarm(n, "instant milk order(s)"); }), b = watch("milkSubscriptions", v => subs = v);
   const t = setInterval(draw, 600000);
   unsub = () => { a(); b(); clearInterval(t); };
   draw();
@@ -380,42 +400,44 @@ function resetBannerForm(){
 }
 
 function setupBoyAdmin() {
-  let id = "", boys = [];
-  const draw = () => {
-    $("db-list").innerHTML = boys.map((b, i) => `<div class="card row"><span>🛵 <b>${esc(b.n)}</b> · ${esc(b.ph)}<div class="mu">login: ${esc(b.un || "-")}</div></span><button data-rmb="${i}">Remove</button></div>`).join("") || `<div class="mu" style="margin:8px 0">No delivery boys yet.</div>`;
+  const draw = async () => {
+    let boys = [];
+    try { boys = (await getDocs(collection(db, "deliveryBoys"))).docs.map(d => ({ uid: d.id, ...d.data() })); }
+    catch (e) { $("db-list").textContent = "Could not load (" + (e.code || e.message) + "). Publish the new Firestore rules."; return; }
+    $("db-list").innerHTML = boys.map(b => `<div class="card row"><span>🛵 <b>${esc(b.n)}</b> · ${esc(b.ph)}<div class="mu">login: ${esc(b.un || "-")}</div></span><button data-rmb="${esc(b.uid)}">Remove</button></div>`).join("") || `<div class="mu" style="margin:8px 0">No delivery boys yet.</div>`;
     $("db-list").querySelectorAll("[data-rmb]").forEach(b => b.onclick = async () => {
       if (!confirm("Remove this delivery boy?")) return;
-      const [gone] = boys.splice(+b.dataset.rmb, 1);
-      try { await save(); } catch (e) { boys.push(gone); $("b-e").textContent = "Could not remove (" + (e.code || e.message) + ")."; }
-      draw();
+      try { await deleteDoc(doc(db, "deliveryBoys", b.dataset.rmb)); draw(); } catch (e) { $("b-e").textContent = "Could not remove (" + (e.code || e.message) + ")."; }
     });
-  };
-  const save = async () => {
-    await setDoc(doc(db, "restaurantPrivate", id), { boys });
-    await updateDoc(doc(db, "restaurants", id), { boys: deleteField(), boyUids: boys.map(x => x.uid).filter(Boolean) });
-  };
-  $("db-r").onchange = async () => {
-    const pick = $("db-r").value; id = ""; boys = []; $("db-list").innerHTML = ""; $("db-form").style.display = "none"; $("b-e").textContent = "";
-    if (!pick) return;
-    try {
-      const p = await getDoc(doc(db, "restaurantPrivate", pick));
-      if ($("db-r").value !== pick) return;
-      id = pick; boys = (p.exists() ? p.data().boys : AR.find(r => r.id === pick)?.boys) || [];
-      $("db-form").style.display = "block"; draw();
-    } catch (e) { $("db-list").textContent = "Could not load (" + (e.code || e.message) + ")."; }
   };
   $("b-add").onclick = async () => {
     const n = $("b-n").value.trim(), ph = $("b-p").value.trim(), un = $("b-u").value.trim().toLowerCase(), pw = $("b-w").value, er = $("b-e");
-    if (!id) return;
     if (!n || !ph) { er.textContent = "Enter name and phone."; return; }
-    const before = boys.length, btn = $("b-add"); btn.disabled = true;
+    const btn = $("b-add"); btn.disabled = true;
     try {
-      const uid = await mkUser(un, pw); boys.push({ n, ph, uid, un });
-      await save();
+      const uid = await mkUser(un, pw); await setDoc(doc(db, "deliveryBoys", uid), { n, ph, un });
       ["b-n", "b-p", "b-u", "b-w"].forEach(k => $(k).value = ""); er.textContent = ""; draw();
-    } catch (e) { boys.length = before; er.textContent = errTxt(e); }
+    } catch (e) { er.textContent = errTxt(e); }
     btn.disabled = false;
   };
+  loadBoys = draw; draw();
+}
+let loadBoys = () => {};
+// one-time move: old per-restaurant delivery boys go to the common list; restaurant logins are marked as partners
+async function migrateStaff() {
+  try {
+    const old = {};
+    AR.forEach(r => { if (r.boys) old[r.id] = r.boys; });
+    (await getDocs(collection(db, "restaurantPrivate"))).docs.forEach(d => { old[d.id] = d.data().boys || []; });
+    for (const id in old) {
+      for (const b of old[id]) if (b.uid) await setDoc(doc(db, "deliveryBoys", b.uid), { n: b.n, ph: b.ph, un: b.un || "" });
+      await deleteDoc(doc(db, "restaurantPrivate", id));
+      const r = AR.find(x => x.id === id);
+      if (r && (r.boys || r.boyUids?.length)) await updateDoc(doc(db, "restaurants", id), { boys: deleteField(), boyUids: deleteField() });
+    }
+    for (const r of AR) if (r.ownerUid) await setDoc(doc(db, "partners", r.ownerUid), { rid: r.id });
+    if (Object.keys(old).length) loadBoys();
+  } catch (e) { console.warn("Could not update delivery boy list (publish the new Firestore rules)", e); }
 }
 async function createRest() {
   const g = k => $(k).value.trim(), id = g("cid").toLowerCase().replace(/[^a-z0-9-]/g, ""), un = g("cu").toLowerCase(), er = $("er");
@@ -424,7 +446,8 @@ async function createRest() {
     if ((await getDoc(doc(db, "restaurants", id))).exists()) { er.textContent = "That link id already exists."; return; }
     const uid = await mkUser(un, g("cp"));
     await setDoc(doc(db, "restaurants", id), { name: g("cn"), wa: g("cwa"), desc: "", offers: [], fee: 20, free: 300, prep: 20, dtime: 15, loyalty: { every: 5, reward: "Free item" },
-      boyUids: [], blocked: [], menu: [{ n: "Sample item", p: 100, d: "", v: true, a: true }], ownerUid: uid, username: un, mustChange: true, active: true, open: true, flat: +g("cf") || 499 });
+      blocked: [], menu: [{ n: "Sample item", p: 100, d: "", v: true, a: true }], ownerUid: uid, username: un, mustChange: true, active: true, open: true, flat: +g("cf") || 499 });
+    await setDoc(doc(db, "partners", uid), { rid: id });
     er.textContent = "Created ✓ Give the username and temporary password to the restaurant."; load();
   } catch (e) { er.textContent = errTxt(e); }
 }
@@ -436,19 +459,13 @@ async function load() {
     AO = os.docs.map(d => ({ id: d.id, ...d.data() }));
     const S = {}; AO.forEach(o => { if (!isFinal(o)) return; const x = S[o.rid] || (S[o.rid] = { n: 0, s: 0, p: 0 }); x.n++; x.s += itemSales(o); if (o.mode !== "dinein") x.c = (x.c || 0) + itemSales(o); x.p += o.pf || 0; x.d = (x.d || 0) + (o.delOff || 0); });
     AR = rs.docs.map(d => ({ id: d.id, ...d.data() }));
-    for (const r of AR) {
-      if (!r.boys) continue;
-      try { if (r.boys.length) await setDoc(doc(db, "restaurantPrivate", r.id), { boys: r.boys }); await updateDoc(doc(db, "restaurants", r.id), { boys: deleteField() }); delete r.boys; }
-      catch (e) { console.warn("Could not move delivery boy details (publish the new Firestore rules)", e); }
-    }
+    await migrateStaff();
     AR.forEach(r => { const x = S[r.id] || { n: 0, s: 0, p: 0 }; r._n = x.n; r._s = x.s; r._p = x.p; r._d = x.d || 0; r._din = x.s - (x.c || 0); r._f = commission(x.c || 0, r.rate ?? PLAT.commission) - r._d; });
     renderList();
   } catch (e) { $("list").textContent = "Could not load (" + (e.code || e.message) + ")."; }
 }
 function renderList() {
   if (!$("tiles") || !$("list")) return;
-  const sel = $("db-r");
-  if (sel) { const keepId = sel.value; sel.innerHTML = `<option value="">Select restaurant</option>` + AR.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join(""); sel.value = keepId; }
   const tf = AR.reduce((x, r) => x + r._f, 0), ts = AR.reduce((x, r) => x + r._s, 0), to = AR.reduce((x, r) => x + r._n, 0), tp = AR.reduce((x, r) => x + (r._p || 0), 0);
   $("tiles").innerHTML = `<div class="tile"><b>${AR.length}</b><span>Restaurants</span></div><div class="tile"><b>${to}</b><span>Completed orders</span></div><div class="tile"><b>₹${ts}</b><span>Total sales (items)</span></div><div class="tile"><b>₹${tf}</b><span>Commission</span></div><div class="tile"><b>₹${tp}</b><span>Customer platform fees</span></div><div class="tile"><b>₹${tf + tp}</b><span>Platform revenue</span></div>`;
   const cnt = { all: AR.length, on: AR.filter(r => r.active !== false && r.open !== false).length, off: AR.filter(r => r.active !== false && r.open === false).length, sus: AR.filter(r => r.active === false).length };
@@ -470,7 +487,7 @@ async function adminEdit(id) {
   const v = x => esc(x ?? "");
   app.innerHTML = `<div class="row"><button id="bk">‹ All restaurants</button><button id="sv" class="act">Save all</button></div>
   <h1>${esc(E.name)}</h1><div class="mu">/${esc(id)} · login: ${esc(E.username || "-")}</div><div class="banner" id="sm0" style="display:none"></div>
-  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Restaurant logo image URL</label><input id="e-logo" type="url" placeholder="https://... logo image link" value="${v(E.logoUrl)}"><div class="mu">Paste a public image URL (square PNG/JPG/WebP recommended). Customers will see this logo on restaurant cards.</div><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
+  <div class="sect">Basic</div><div class="card"><label>Restaurant name</label><input id="e-name" value="${v(E.name)}"><label>Food photos for the home page card (max 4)</label><textarea id="e-ph" rows="3" placeholder="One image link per line">${v((E.photos || []).join("\n"))}</textarea><input type="file" id="e-phf" accept="image/*" multiple><div class="mu" id="e-phm">Choose photos to upload, then press Save.</div><label>Restaurant logo image URL</label><input id="e-logo" type="url" placeholder="https://... logo image link" value="${v(E.logoUrl)}"><div class="mu">Paste a public image URL (square PNG/JPG/WebP recommended). Customers will see this logo on restaurant cards.</div><label>Description (customers see this)</label><textarea id="e-desc">${v(E.desc)}</textarea><label>Restaurant phone / WhatsApp (with 91)</label><input id="e-wa" type="tel" value="${v(E.wa)}"></div>
   <div class="sect">Offers</div><div class="card"><label>One offer per line</label><textarea id="e-off">${esc((E.offers || []).join("\n"))}</textarea></div>
   <div class="sect">Menu prices for home delivery</div><div class="card"><div class="mu" style="margin-bottom:8px">Dine-in (table QR) customers see the restaurant price. Home delivery customers see the delivery price you enter here. Leave blank to use the restaurant price.</div>
     ${E.menu.map((m, i) => `<div class="row" style="padding:6px 0;gap:8px"><span style="flex:1">${m.v === false ? "🔴" : "🟢"} ${esc(m.n)}<div class="mu">Restaurant price: ₹${m.p}</div></span><input id="dp-${i}" type="number" placeholder="₹${m.p}" value="${m.dp > 0 ? m.dp : ""}" style="width:100px;margin:0"></div>`).join("") || `<div class="mu">No menu items yet.</div>`}</div>
@@ -486,11 +503,25 @@ async function adminEdit(id) {
   <div class="sect">Danger zone</div><div class="card"><button class="danger" id="dl">🗑 Delete this restaurant</button><div class="mu" style="margin-top:6px">Removes the restaurant from the app. Past orders stay in the database.</div></div>`;
   const flash = t => { const m = $("sm0"); m.style.display = "block"; m.textContent = t; m.scrollIntoView({ behavior: "smooth", block: "center" }); };
   $("bk").onclick = () => superDash();
+  $("e-phf").onchange = async ev => {
+    const files = [...ev.target.files], box = $("e-ph"), m = $("e-phm"), have = box.value.split("\n").filter(x => x.trim());
+    ev.target.disabled = true;
+    try {
+      for (const file of files.slice(0, 4 - have.length)) {
+        m.textContent = "Uploading " + file.name + "…";
+        const small = await shrink(file), safe = file.name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+        const up = await uploadBytes(storageRef(storage, `banners/rest-${id}-${Date.now()}-${safe}`), small, { contentType: small.type || file.type });
+        have.push(await getDownloadURL(up.ref)); box.value = have.join("\n");
+      }
+      m.textContent = have.length >= 4 && files.length ? "Maximum 4 photos. Press Save." : "Uploaded. Press Save.";
+    } catch (e) { m.textContent = "Upload failed (" + (e.code || e.message) + "). You can paste image links instead."; }
+    ev.target.disabled = false;
+  };
   $("e-loc").onclick = () => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { $("e-lat").value = p.coords.latitude.toFixed(6); $("e-lng").value = p.coords.longitude.toFixed(6); }, () => flash("Could not get location. Allow location access."), { enableHighAccuracy: true, timeout: 20000 }) : 0;
   $("sv").onclick = async () => {
     const g = k => $(k).value, num = (k, d = 0) => (+g(k)) || d;
     const lat = g("e-lat").trim() === "" || !isFinite(+g("e-lat")) ? null : +g("e-lat"), lng = g("e-lng").trim() === "" || !isFinite(+g("e-lng")) ? null : +g("e-lng"), upi = g("e-upi").trim();
-    const data = { name: g("e-name").trim() || E.name, logoUrl: g("e-logo").trim(), desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
+    const data = { photos: g("e-ph").split("\n").map(x => x.trim()).filter(Boolean).slice(0, 4), name: g("e-name").trim() || E.name, logoUrl: g("e-logo").trim(), desc: g("e-desc"), wa: g("e-wa").trim(), offers: g("e-off").split("\n").map(x => x.trim()).filter(Boolean),
       fee: num("e-fee"), free: num("e-free"), prep: Math.max(1, num("e-prep", 20)), dtime: Math.max(0, num("e-dt", 15)), radius: Math.max(0, num("e-rad")), dineKm: Math.max(0, num("e-dine") / 1000),
       lat, lng, cosLat: lat == null ? null : Math.cos(lat * Math.PI / 180), upi: /^[\w.\-]{2,}@[\w]{2,}$/.test(upi) ? upi : "", rate: g("e-rate").trim() === "" ? null : Math.max(0, +g("e-rate") || 0), menu: E.menu.map((m, i) => ({ ...m, dp: Math.max(0, +($("dp-" + i) ? $("dp-" + i).value : 0) || 0) })),
       loyalty: { every: Math.max(0, Math.floor(num("e-ev"))), reward: g("e-er").trim() } };
@@ -522,8 +553,7 @@ async function startRest(u) {
   try {
     const s = await getDocs(query(collection(db, "restaurants"), where("ownerUid", "==", u.uid)));
     if (s.empty) {
-      const bq = await getDocs(query(collection(db, "restaurants"), where("boyUids", "array-contains", u.uid)));
-      if (!bq.empty) return boyDash(u, bq.docs[0].data());
+      try { const fb = await getDoc(doc(db, "deliveryBoys", u.uid)); if (fb.exists()) return boyDash(u, fb.data()); } catch (e) {}
       try {
         const mb = await getDoc(doc(db, "milkBoys", u.uid));
         if (mb.exists()) {
@@ -534,7 +564,7 @@ async function startRest(u) {
       app.innerHTML = `<h1>No restaurant linked</h1><div class="card mu">This login is not linked to a restaurant. Contact the admin.</div><button id="out">Logout</button>`; $("out").onclick = () => signOut(auth); return;
     }
     rid = s.docs[0].id; R = s.docs[0].data();
-    try { const p = await getDoc(doc(db, "restaurantPrivate", rid)); if (p.exists()) R.boys = p.data().boys; } catch (e) {}
+    try { R.boys = (await getDocs(collection(db, "deliveryBoys"))).docs.map(d => ({ uid: d.id, ...d.data() })); } catch (e) { R.boys = []; }
     R.boys = R.boys || []; R.offers = R.offers || []; R.loyalty = R.loyalty || { every: 0, reward: "" }; R.menu = R.menu || [];
     try { const ps = await getDoc(doc(db, "settings", "platform")); if (ps.exists()) PLAT = { ...PLAT, ...ps.data() }; } catch (e) {}
     R.mustChange ? forcePw() : dash();
@@ -630,6 +660,8 @@ function showOrders() {
       const o = ORD.find(x => x.id === id), el = $("eta-" + id), m = (el ? +el.value : (R.prep || 20)) + (o && o.mode === "delivery" ? (R.dtime || 15) : 0);
       data.etaMin = m; data.etaAt = Date.now() + m * 60000;
     }
+    const cur = ORD.find(x => x.id === id);
+    if (cur && cur.mode === "delivery" && !cur.boyUid) data.boyUid = null;   // open to all delivery boys
     updateDoc(doc(db, "orders", id), data);
   });
   document.querySelectorAll("[data-rej]").forEach(b => b.onclick = async () => {
@@ -707,7 +739,7 @@ function card(o) {
   ${o.freeDel ? `<div class="banner">🛵 ApnaDish free delivery: do not collect the ₹${o.delOff} fee. It is taken off your commission.</div>` : ""}
   ${o.redeem ? `<div class="banner">🎁 FREE REWARD: ${esc(o.reward)}</div>` : ""}
   <div class="row"><span>👤 <b>${esc(o.cname || o.name || "")}</b>${o.mode === "delivery" ? `<div class="mu">📍 ${esc(o.name)} · ${esc(o.phone)}<br>${esc(o.addr)}</div>` : `<div class="mu">📱 ${esc(o.phone)}</div>`}</span>${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}</div>
-  <div style="margin-top:8px">${sel}</div>
+  <div style="margin-top:8px">${sel}${sel && !o.boy && ["confirmed", "preparing"].includes(s) ? '<div class="mu">Delivery boys can also accept this order themselves.</div>' : ""}</div>
   ${o.boy && open ? `<div class="mu">${o.boyAck ? "✅ Accepted by " + esc(o.boy.n) : "⏳ Waiting for " + esc(o.boy.n) + " to accept"}</div>` : ""}
   ${s === "pending" ? `<div class="row" style="margin-top:8px"><span class="mu">⏱ Food ready in</span><select id="eta-${o.id}" style="width:auto;margin:0">${[...new Set([10, 15, 20, 25, 30, 40, 45, 60, R.prep || 20])].sort((x, y) => x - y).map(m => `<option value="${m}" ${m === (R.prep || 20) ? "selected" : ""}>${m} min</option>`).join("")}</select></div>` : ""}
   ${o.loc && o.mode === "delivery" ? `<a class="btn" style="margin-top:6px" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${o.loc.lat},${o.loc.lng}">📍 Customer location</a>` : ""}
@@ -751,6 +783,7 @@ function boyCard(o) {
   const st = sOf(o), ph = String(o.phone || "").replace(/\D/g, "").slice(-10);
   const nav = o.loc ? `https://www.google.com/maps/dir/?api=1&destination=${o.loc.lat},${o.loc.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addr || "")}`;
   return `<div class="card oc s-${st}"><div class="row"><b>#${o.id.slice(0, 6).toUpperCase()} · ₹${o.total}</b><span class="pill p-${st}">${stepName(o)}</span></div>
+  <div>🍽️ Pickup: <b>${esc(o.rname)}</b>${o.rphone ? ` · <a href="tel:+${String(o.rphone).replace(/\D/g, "")}">Call</a>` : ""}</div>
   <div class="items">${o.items.map(x => `<div class="row"><span>${x.q} × ${esc(x.n)}</span></div>`).join("")}</div>
   <div>👤 <b>${esc(o.name)}</b></div><div class="mu">📍 ${esc(o.addr)}${o.loc ? " (pinned location)" : ""}</div>
   <div class="row" style="margin:8px 0">${ph ? `<a class="btn" href="tel:+91${ph}">📞 Call</a>` : ""}<a class="btn" target="_blank" rel="noopener" href="${nav}">🗺 Navigate</a></div>
@@ -760,13 +793,30 @@ function boyCard(o) {
     : st === "out_for_delivery" ? `<input id="otp-${o.id}" type="tel" inputmode="numeric" maxlength="4" placeholder="Customer's 4-digit OTP" style="margin-top:8px"><button class="big" data-dv="${o.id}">📦 Verify OTP and deliver</button><div class="err" id="oe-${o.id}"></div>`
     : `<button class="big" style="margin-top:8px" data-bs="${o.id}" data-to="out_for_delivery">🛵 Start delivery</button>`}</div>`;
 }
-function boyDash(u, rest) {
-  app.innerHTML = `<div class="row"><h1>🛵 ${esc(rest.name)}</h1><button id="out">Logout</button></div>
+function boyDash(u, me) {
+  app.innerHTML = `<div class="row"><h1>🛵 ${esc(me.n)}</h1><button id="out">Logout</button></div>
   <div id="snd"></div><div class="mu" id="gps" style="margin-bottom:8px"></div>
-  <div id="bo" class="mu">No active deliveries.</div><h3>Appearance</h3><div class="card">${window.ApnaTheme ? ApnaTheme.html() : ""}</div><h3>Change password</h3><div class="card">${pwHTML("b")}</div>`;
+  <div id="pool"></div><div id="bo" class="mu">No active deliveries.</div><h3>Appearance</h3><div class="card">${window.ApnaTheme ? ApnaTheme.html() : ""}</div><h3>Change password</h3><div class="card">${pwHTML("b")}</div>`;
   $("out").onclick = () => signOut(auth); $("bgo").onclick = () => changePw("b");
   const otpMsg = {};
-  unsub = dayWatch(() => onSnapshot(query(collection(db, "orders"), where("boyUid", "==", u.uid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
+  let waiting = 0, open = [], poolMsg = "";
+  const ringBoy = () => alarm(waiting + open.length, "delivery request(s)");
+  const drawPool = () => {
+    const box = $("pool"); if (!box) return;
+    box.innerHTML = (poolMsg ? `<div class="card err">${esc(poolMsg)}</div>` : "") + (open.length ? `<h3>New orders (all restaurants)</h3>` + open.map(o => `<div class="card"><div class="row"><b>🍽️ ${esc(o.rname)}</b><b>₹${o.total}</b></div>
+      <div class="mu">${o.items.map(x => `${x.q} × ${esc(x.n)}`).join(", ")}<br>📍 ${esc(o.addr)}</div><button class="big" data-claim="${o.id}" style="margin-top:8px">✅ Accept delivery</button></div>`).join("") : "");
+    box.querySelectorAll("[data-claim]").forEach(b => b.onclick = async () => {
+      b.disabled = true; poolMsg = "";
+      try { await updateDoc(doc(db, "orders", b.dataset.claim), { boyUid: u.uid, boy: { n: me.n, ph: me.ph }, boyAck: true }); }
+      catch (e) { poolMsg = e.code === "permission-denied" ? "Another delivery boy already took that order." : "Could not accept (" + (e.code || e.message) + ")."; drawPool(); }
+    });
+  };
+  const stopPool = dayWatch(() => onSnapshot(query(collection(db, "orders"), where("boyUid", "==", null), where("mode", "==", "delivery"), where("status", "in", ["confirmed", "preparing"])), s => {
+    const days = [dayStr(), dayStr(new Date(Date.now() - 864e5))];
+    open = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(o => days.includes(o.day)).sort((x, y) => (x.createdAt?.seconds || 9e12) - (y.createdAt?.seconds || 9e12));
+    drawPool(); ringBoy();
+  }, e => { poolMsg = "Could not load new orders (" + (e.code || e.message) + ")."; drawPool(); }));
+  const stopMine = dayWatch(() => onSnapshot(query(collection(db, "orders"), where("boyUid", "==", u.uid), where("day", "in", [dayStr(), dayStr(new Date(Date.now() - 864e5))])), s => {
     const list = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(isOpen).sort((x, y) => (x.createdAt?.seconds || 9e12) - (y.createdAt?.seconds || 9e12));
     $("bo").innerHTML = list.length ? list.map(boyCard).join("") : "No active deliveries.";
     document.querySelectorAll("[data-ack]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.ack), { boyAck: true }));
@@ -784,7 +834,8 @@ function boyDash(u, rest) {
     });
     list.forEach(o => { const e = $("oe-" + o.id); if (e && otpMsg[o.id]) e.textContent = otpMsg[o.id]; });
     document.querySelectorAll("[data-bs]").forEach(b => b.onclick = () => updateDoc(doc(db, "orders", b.dataset.bs), { status: b.dataset.to }));
-    alarm(list.filter(o => !o.boyAck).length, "delivery request(s)");
+    waiting = list.filter(o => !o.boyAck).length; ringBoy();
     syncTracking(list.filter(o => sOf(o) === "out_for_delivery").map(o => o.id));
   }, () => {}));
+  unsub = () => { stopPool(); stopMine(); };
 }

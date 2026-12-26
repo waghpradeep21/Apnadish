@@ -52,18 +52,29 @@ function bannerHTML() {
 }
 const restaurantMark = r => r.logoUrl ? `<img class="restaurant-logo" src="${esc(r.logoUrl)}" alt="${esc(r.name)} logo" loading="lazy" onerror="this.style.display='none'">` : `<span class="restaurant-logo logo-fallback">${esc((r.name || "R").trim().slice(0,1).toUpperCase())}</span>`;
 // moving food photos on restaurant cards, picked from what the menu sells
+// if the category-images folder was not uploaded, try the same file name in the main folder
+const FB = `onerror="if(!this.dataset.f&&this.getAttribute('src').startsWith('category-images/')){this.dataset.f=1;this.src=this.getAttribute('src').split('/').pop()}else{this.remove()}"`;
 function slides(r) {
-  const names = (r.menu || []).map(m => String(m.n || "").toLowerCase());
-  const imgs = CATS.filter(c => c[2].length && names.some(n => c[2].some(k => k === "tea" ? /\btea\b/.test(n) : n.includes(k)))).map(c => c[1]).slice(0, 4);
-  if (!imgs.length) imgs.push("category-images/biryani.webp", "category-images/fried-rice.webp", "category-images/noodles.webp");
-  const n = imgs.length;
-  return `<div class="fslide" style="background-image:url('${imgs[0]}')">${n > 1 ? imgs.map((u, i) => `<i style="background-image:url('${u}');animation:fs${n} ${n * 3}s ${i * 3}s infinite"></i>`).join("") + `<span class="fdots">${imgs.map((u, i) => `<u style="animation:fd${n} ${n * 3}s ${i * 3}s infinite"></u>`).join("")}</span>` : `<i class="one" style="background-image:url('${imgs[0]}')"></i>`}</div>`;
+  let imgs = [r.coverImage, ...(r.photos || [])].filter(Boolean).slice(0, 4);   // the restaurant's own photos
+  if (!imgs.length) {
+    const names = (r.menu || []).map(m => String(m.n || "").toLowerCase());
+    imgs = CATS.filter(c => c[2].length && names.some(n => c[2].some(k => k === "tea" ? /\btea\b/.test(n) : n.includes(k)))).map(c => c[1]).slice(0, 4);
+  }
+  if (!imgs.length) imgs = ["category-images/biryani.webp", "category-images/fried-rice.webp", "category-images/noodles.webp"];
+  const n = imgs.length, pic = (u, extra) => `<img src="${esc(u)}" alt="" ${extra} ${FB}>`;
+  return `<div class="fslide">${pic(imgs[0], n > 1 ? 'class="base"' : 'class="one"')}${n > 1 ? imgs.map((u, i) => pic(u, `style="animation:fs${n} ${n * 3}s ${i * 3}s infinite"`)).join("") + `<span class="fdots">${imgs.map((u, i) => `<u style="animation:fd${n} ${n * 3}s ${i * 3}s infinite"></u>`).join("")}</span>` : ""}</div>`;
 }
-const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : slides(r) || `<span class="em">${remo(r)}</span>`}<div class="pof">${r.offers && r.offers[0] ? esc(r.offers[0].slice(0, 36)) : "Order now"}</div></div>
+// offers shown on top of the photos
+function badges(r) {
+  const list = (r.offers || []).slice(0, 2);
+  if (PS.freeOrders > 0) list.push(`First ${PS.freeOrders} orders free delivery above ₹${PS.freeMin || 0}`);
+  return list.length ? `<div class="obadges">${list.map(t => `<span>🎉 ${esc(t)}</span>`).join("")}</div>` : "";
+}
+const pcard = r => `<a class="pcard" href="${link(r)}"><div class="pimg" style="background:${grad(r.name)}">${slides(r)}${badges(r)}</div>
   <b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins</div><div class="mu dl">${esc((r.menu || []).slice(0, 2).map(m => m.n).join(", "))}</div></a>`;
-const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}${r.coverImage ? `;background-image:url('${esc(r.coverImage)}');background-size:cover;background-position:center` : ""}">${r.coverImage ? "" : slides(r) || `<span style="font-size:36px">${remo(r)}</span>`}</div>
+const rcard = r => `<a class="card rcard" href="${link(r)}"><div class="rimg" style="background:${grad(r.name)}">${slides(r)}${badges(r)}</div>
   <div class="rb"><b>${esc(r.name)}</b>${r.open === false ? ' <span class="pill p-cancelled">Closed</span>' : ""}<div class="mu">⏱ ${mins(r)}-${mins(r) + 10} mins · ${PS.slabFarFee > 0 && r.lat != null ? `₹${PS.slabNearFee}–${PS.slabFarFee} delivery` : r.fee === 0 ? "Free delivery" : "₹" + (r.fee || 0) + " delivery"}${r.free ? " · free above ₹" + r.free : ""}</div>
-  <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div>${(r.offers || []).slice(0, 2).map(x => `<div class="of">🎉 ${esc(x)}</div>`).join("")}</div></a>`;
+  <div class="mu dl">${esc((r.menu || []).slice(0, 3).map(m => m.n).join(", "))}</div></div></a>`;
 function feedFood() {
   const rs = filtered().slice().sort((a, b) => (a.open === false) - (b.open === false));
   return `${bannerHTML()}
